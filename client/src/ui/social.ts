@@ -223,8 +223,9 @@ export async function openAlliance() {
     const name = h('input', { class: 'input', placeholder: 'Alliance name', maxlength: 20 }) as HTMLInputElement;
     const desc = h('input', { class: 'input', placeholder: 'Description (optional)', maxlength: 120 }) as HTMLInputElement;
     [name, desc].forEach(i => i.addEventListener('keydown', e => e.stopPropagation()));
-    m.body.appendChild(h('div', { class: 'item', style: { flexDirection: 'column', alignItems: 'stretch' } }, h('div', { class: 'title' }, 'Create an alliance'), name, desc,
+    if (hasBeacon) m.body.appendChild(h('div', { class: 'item', style: { flexDirection: 'column', alignItems: 'stretch' } }, h('div', { class: 'title' }, 'Create an alliance'), name, desc,
       h('div', { class: 'row end' }, btn(['Create ', resIcon('gold'), '2,500'], () => api.post('/alliance/create', { name: name.value, desc: desc.value }).then(after).catch(e => toast(e.message, 'error')), 'green'))));
+    else m.body.appendChild(h('div', { class: 'row end' }, btn('🔨 Open the Build menu', () => { closeAllModals(); app.openBuild(); }, 'green')));
     m.body.appendChild(h('h3', null, 'Alliances'));
     try {
       const list: any[] = await api.get('/alliances');

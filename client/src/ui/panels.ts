@@ -4,7 +4,7 @@
 // practice, battle log and leaderboard.
 // ============================================================================
 import { installButtons } from '../install.ts';
-import { h, btn, fmt, fmtTime, resIcon, costEl, toast, modal, confirmBox, promptBox, bar, stars, ago, closeAllModals } from './dom.ts';
+import { h, btn, tabRow, fmt, fmtTime, resIcon, costEl, toast, modal, confirmBox, promptBox, bar, stars, ago, closeAllModals } from './dom.ts';
 import type { Modal } from './dom.ts';
 import { store, api } from '../net.ts';
 import { app } from '../app.ts';
@@ -42,15 +42,41 @@ function live(title: string, render: (tab: number) => any, opts: { wide?: boolea
   let tab = opts.tab ?? 0;
   let m: Modal;
   let unsub = () => {};
+  let shownTab = -1;
+  /**
+   * Panels redraw every second (timers) and on every state change. To keep them from flashing:
+   * - if nothing visible changed, the existing DOM is kept as it is;
+   * - otherwise the content is swapped without replaying the cards' pop-in animation, and
+   *   thumbnails that are already decoded are reused instead of loading again.
+   * Elements kept across redraws (like the account form) must be returned at the top level.
+   */
   const draw = () => {
     if (!m.el.isConnected) { unsub(); return; }
+    const r = render(tab);
+    const nodes: Node[] = (Array.isArray(r) ? r : [r]).filter((x: any) => x !== null && x !== undefined && x !== false && x !== '')
+      .map((x: any) => typeof x === 'object' ? x : document.createTextNode(String(x)));
+    const fresh = tab !== shownTab;
+    shownTab = tab;
+    if (!fresh) {
+      const probe = document.createElement('div');
+      for (const n of nodes) probe.appendChild(n.cloneNode(true));
+      if (probe.innerHTML === m.body.innerHTML) return;
+    }
     const top = m.body.scrollTop;
     const fa = document.activeElement as HTMLInputElement | null;
     const sel = fa && m.body.contains(fa) && typeof fa.selectionStart === 'number' ? [fa.selectionStart, fa.selectionEnd] as const : null;
-    m.body.innerHTML = '';
-    const r = render(tab);
-    (Array.isArray(r) ? r : [r]).forEach((x: any) => x && m.body.appendChild(typeof x === 'object' ? x : document.createTextNode(String(x))));
-    m.body.scrollTop = top;
+    const imgs = new Map<string, HTMLImageElement[]>();
+    if (!fresh) m.body.querySelectorAll('img').forEach(i => { const l = imgs.get(i.src) ?? []; l.push(i); imgs.set(i.src, l); });
+    m.body.classList.toggle('redraw', !fresh);
+    m.body.replaceChildren(...nodes);
+    if (imgs.size) m.body.querySelectorAll('img').forEach(img => {
+      const old = imgs.get(img.src)?.pop();
+      if (!old) return;
+      for (const at of [...old.attributes]) if (!img.hasAttribute(at.name)) old.removeAttribute(at.name);
+      for (const at of [...img.attributes]) if (old.getAttribute(at.name) !== at.value) old.setAttribute(at.name, at.value);
+      img.replaceWith(old);
+    });
+    m.body.scrollTop = fresh && opts.tabs ? 0 : top;
     if (fa && fa !== document.activeElement && fa.isConnected && m.body.contains(fa)) {
       fa.focus({ preventScroll: true });
       try { if (sel) fa.setSelectionRange(sel[0], sel[1]); } catch { /* not a text field */ }
@@ -63,6 +89,7 @@ function live(title: string, render: (tab: number) => any, opts: { wide?: boolea
     opts.tabs.forEach((t, i) => tabsEl.appendChild(btn(t, () => set(i), 'tab')));
     m.el.insertBefore(tabsEl, m.body);
     [...tabsEl.children][tab]?.classList.add('on');
+    tabRow(tabsEl);
   }
   draw();
   let last = 0;
@@ -765,15 +792,19 @@ export async function openLeaderboard() {
     const show = (i: number) => {
       m.body.innerHTML = '';
       tabs.forEach((t, j) => t.classList.toggle('on', i === j));
-      if (i === 0) m.body.appendChild(h('table', { class: 'stat-table' }, players.map((p: any) => h('tr', { style: p.name === S().name ? { background: 'rgba(255,210,63,.15)' } : {} },
+      const wrapT = (t: HTMLElement) => h('div', { class: 'table-scroll' }, t);
+      if (i === 0 && !players.length) m.body.appendChild(h('p', { class: 'muted' }, 'No players ranked yet. Win battles to climb the board!'));
+      else if (i === 1 && !alliances.length) m.body.appendChild(h('p', { class: 'muted' }, 'No alliances yet. Build an Alliance Beacon and create the first one!'));
+      else if (i === 0) m.body.appendChild(wrapT(h('table', { class: 'stat-table' }, players.map((p: any) => h('tr', { style: p.name === S().name ? { background: 'rgba(255,210,63,.15)' } : {} },
         h('td', null, `#${p.rank}`), h('td', null, h('a', { href: '#', onclick: (e: Event) => { e.preventDefault(); openPlayer(p.name); } }, p.name), p.online ? ' 🟢' : ''),
-        h('td', { class: 'muted' }, p.alliance), h('td', null, `Core ${p.core}`), h('td', null, p.league), h('td', null, `🏆 ${p.trophies}`)))));
-      else m.body.appendChild(h('table', { class: 'stat-table' }, alliances.map((a: any, k: number) => h('tr', null, h('td', null, `#${k + 1}`), h('td', null, a.name), h('td', null, `${a.members} members`), h('td', null, `Citadel ${a.citadel}`), h('td', null, `🏆 ${a.trophies}`)))));
+        h('td', { class: 'muted' }, p.alliance), h('td', null, `Core ${p.core}`), h('td', null, p.league), h('td', null, `🏆 ${p.trophies}`))))));
+      else m.body.appendChild(wrapT(h('table', { class: 'stat-table' }, alliances.map((a: any, k: number) => h('tr', null, h('td', null, `#${k + 1}`), h('td', null, a.name), h('td', null, `${a.members} members`), h('td', null, `Citadel ${a.citadel}`), h('td', null, `🏆 ${a.trophies}`))))));
     };
     const tabsEl = h('div', { class: 'tabs' });
     const tabs = [btn('Players', () => show(0), 'tab'), btn('Alliances', () => show(1), 'tab')];
     tabs.forEach(t => tabsEl.appendChild(t));
     m.el.insertBefore(tabsEl, m.body);
+    tabRow(tabsEl);
     show(0);
   } catch (e: any) { m.body.innerHTML = ''; m.body.appendChild(h('p', null, e.message)); }
 }
@@ -960,3 +991,6 @@ function renderSceneries() {
           : h('div', { class: 'sub' }, id === 'frozen' ? 'Available during Frostfall (December)' : 'Not on sale right now'));
     }))];
 }
+
+// lets other screens (like the Alliance window) open the Build menu without importing this file
+app.openBuild = () => openBuildMenu(0);

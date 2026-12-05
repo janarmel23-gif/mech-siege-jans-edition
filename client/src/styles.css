@@ -97,6 +97,7 @@ label { color: var(--muted); font-size: 13px; }
 .card { background: linear-gradient(#3a465d, #2a3446); border: 2px solid #11161f; border-radius: 14px; padding: 8px; position: relative; display: flex; flex-direction: column; align-items: center; text-align: center; gap: 4px; cursor: pointer; transition: transform .08s; box-shadow: inset 0 2px 0 rgba(255,255,255,.08); }
 .card:hover { transform: translateY(-3px) scale(1.02); border-color: var(--brass); }
 .card { transition: transform .15s cubic-bezier(.3,1.7,.5,1), border-color .1s; animation: cardIn .38s cubic-bezier(.2,1.5,.4,1) backwards; }
+.modal-body.redraw .card { animation: none; } /* panels redraw every second: only animate cards when a panel opens */
 .grid > .card:nth-child(2) { animation-delay: .03s; } .grid > .card:nth-child(3) { animation-delay: .06s; } .grid > .card:nth-child(4) { animation-delay: .09s; }
 .grid > .card:nth-child(5) { animation-delay: .12s; } .grid > .card:nth-child(6) { animation-delay: .15s; } .grid > .card:nth-child(7) { animation-delay: .18s; } .grid > .card:nth-child(n+8) { animation-delay: .21s; }
 .card:active:not(.locked) { transform: scale(.97); }
@@ -177,7 +178,7 @@ label { color: var(--muted); font-size: 13px; }
 .enemy .eloot { display: flex; flex-direction: column; gap: 2px; margin-top: 4px; font-size: 14px; }
 .btimer { text-align: center; }
 .btimer .t { font-size: 30px; text-shadow: 0 3px 0 #000; }
-.btimer .l { font-size: 12px; color: var(--muted); }
+.btimer .l { font-size: 12px; color: #dfe8f5; text-shadow: 0 1px 2px #000, 0 0 6px rgba(0,0,0,.6); }
 .bscore { background: rgba(15, 20, 30, .75); border-radius: 14px; padding: 8px 12px; text-align: right; border: 2px solid rgba(0,0,0,.6); }
 .bscore .pct { font-size: 26px; }
 .bscore .stars i { font-size: 28px; }
@@ -240,8 +241,8 @@ label { color: var(--muted); font-size: 13px; }
 @media (max-width: 700px), (max-height: 520px) {
   .big-btn { width: 74px; height: 74px; font-size: 30px; border-radius: 18px; }
   .big-btn small { font-size: 12px; }
-  .btn.round { width: 46px; height: 46px; font-size: 20px; border-radius: 13px; }
-  .btn.round small { display: none; }
+  .btn.round { width: 50px; height: 50px; font-size: 19px; border-radius: 14px; }
+  .btn.round small { display: block; font-size: 8px; margin-top: 2px; letter-spacing: 0; white-space: nowrap; }
   .resbar { min-width: 112px; font-size: 13px; }
   .xp-badge { width: 36px; height: 36px; font-size: 15px; }
   .pname { font-size: 13px; }
@@ -254,6 +255,7 @@ label { color: var(--muted); font-size: 13px; }
   .hud-tc { top: auto; bottom: calc(96px + var(--safe-b)); }
   .card img { width: 72px; height: 72px; }
   .grid { grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); }
+  .tabs .btn.tab { padding: 7px 11px; font-size: 13px; }
   .logo { font-size: 40px; }
 }
 
@@ -346,8 +348,13 @@ input, textarea, select { user-select: text; -webkit-user-select: text; }
 }
 /* short landscape phones */
 @media (orientation: landscape) and (max-height: 430px) {
-  .hud-left, .hud-right { gap: 6px; transform: translateY(-50%) scale(.9); }
-  .hud-right { transform: translateY(-40%) scale(.9); }
+  /* resources in one row; side buttons in two columns so nothing hides behind Battle/Build */
+  .hud-tr { flex-direction: row; flex-wrap: wrap; justify-content: flex-end; max-width: 62vw; }
+  .hud-tr .ores { flex-basis: 100%; justify-content: flex-end; width: auto; }
+  .hud-left, .hud-right { display: grid; grid-template-columns: repeat(2, auto); gap: 6px; top: 52%; transform: translateY(-50%) scale(.9); }
+  .hud-left { transform-origin: left center; }
+  .hud-right { transform-origin: right center; }
+  .hud-tc { top: auto; bottom: calc(14px + var(--safe-b)); }
   .auth { justify-content: flex-start; }
   .auth .tag { display: none; }
 }
@@ -395,3 +402,24 @@ i.res.fly-icon { width: 20px; height: 20px; margin: 0; }
 .sec-box .input { margin: 4px 0; }
 .sec-box .ok { color: #8fe08a; }
 .sec-box .warn { color: #ffcf6e; }
+
+/* ---- phones: easier to read and tap */
+.tabs.more { -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 36px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 36px), transparent); }
+.tabs { scrollbar-width: none; scroll-padding: 0 24px; }
+.tabs::-webkit-scrollbar { display: none; }
+@media (max-width: 430px) {
+  .grid { grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; }
+  .card { padding: 8px 4px; }
+  .card .row { gap: 4px; justify-content: center; flex-wrap: nowrap; }
+  .card img { width: 60px; height: 60px; }
+  .card .title, .card h4 { font-size: 12px; }
+  .card .btn.small { padding: 6px 4px; min-width: 31px; min-height: 34px; }
+}
+/* phones held upright: the battle timer gets its own line under the enemy and score boxes */
+@media (orientation: portrait) and (max-width: 560px) {
+  .bhud-top { flex-wrap: wrap; row-gap: 4px; }
+  .bhud-top .btimer { order: 3; width: 100%; pointer-events: none; }
+  .bhud-top .enemy { max-width: 62vw; }
+}
+.table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.table-scroll .stat-table { min-width: 460px; }

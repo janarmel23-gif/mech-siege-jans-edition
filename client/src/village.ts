@@ -20,8 +20,22 @@ interface Obj { g: THREE.Group; rig: Rig; level: number; type: string; building:
 /** A Builder Bot walking from its Builder Bay to a job site, working there, and walking home again. */
 interface Walker { g: THREE.Group; rig: Rig; state: 'go' | 'work' | 'back'; target: THREE.Vector3; home: THREE.Vector3; site: THREE.Vector3; t: number; lastHit: number }
 /** Robots idling around the base pick a spot, walk to it, then pause. */
-interface Wander { cx: number; cz: number; rx: number; rz: number; tgt: THREE.Vector3; pause: number; speed: number; fly: number }
+interface Wander { cx: number; cz: number; rx: number; rz: number; tgt: THREE.Vector3; pause: number; speed: number; fly: number; ring?: boolean }
 const rnd = (a: number, b: number) => a + Math.random() * (b - a);
+/**
+ * A free spot in an Army Camp, between the campfire and the sandbags, away from the crates and the
+ * radio (angles in degrees, matching the camp model), so troops never walk through the props.
+ */
+const CAMP_AVOID: [number, number][] = [[112, 168], [-52, -14]];
+function campSpot(cx: number, cz: number, y: number, out = new THREE.Vector3()) {
+  for (let k = 0; k < 12; k++) {
+    const deg = rnd(-180, 180);
+    if (CAMP_AVOID.some(([a, b]) => deg > a && deg < b)) continue;
+    const a = deg * Math.PI / 180, r = rnd(0.85, 1.38);
+    return out.set(cx + Math.cos(a) * r, y, cz + Math.sin(a) * r);
+  }
+  return out.set(cx, y, cz + 1.1);
+}
 
 export function buildWallMeshes(walls: { x: number; y: number; l: number }[]): THREE.Group {
   const grp = new THREE.Group();
@@ -276,7 +290,8 @@ export class Village implements InputHandler {
       const len = d.length(), step = w.speed * dt;
       if (len <= step) {
         w.pause = rnd(1, 4.5);
-        w.tgt.set(w.cx + rnd(-w.rx, w.rx), w.fly, w.cz + rnd(-w.rz, w.rz));
+        if (w.ring) campSpot(w.cx, w.cz, w.fly, w.tgt);
+        else w.tgt.set(w.cx + rnd(-w.rx, w.rx), w.fly, w.cz + rnd(-w.rz, w.rz));
       } else {
         g.position.addScaledVector(d, step / len);
         const a = Math.atan2(d.x, d.z);
@@ -337,14 +352,12 @@ export class Village implements InputHandler {
     if (!camps.length) return;
     list.slice(0, 18).forEach((id, i) => {
       const c = camps[i % camps.length];
-      const a = (i / Math.max(1, list.length)) * Math.PI * 2 * camps.length;
       const { g } = unitModel(id, 0);
-      const r = 1.2 + (i % 2) * 0.35;
       const fly = g.userData.rig.flyH ? Math.min(1.5, g.userData.rig.flyH) : 0;
-      g.position.set(tw(c.x + 2) + Math.cos(a) * r, fly, tw(c.y + 2) + Math.sin(a) * r);
-      g.rotation.y = -a + Math.PI / 2;
+      campSpot(tw(c.x + 2), tw(c.y + 2), fly, g.position);
+      g.rotation.y = rnd(0, Math.PI * 2);
       g.scale.setScalar(UNITS[id]?.scale ? Math.min(1, UNITS[id].scale + 0.25) : 0.7);
-      g.userData.wander = { cx: tw(c.x + 2), cz: tw(c.y + 2), rx: 1.5, rz: 1.5, tgt: g.position.clone(), pause: rnd(0, 4), speed: 0.7 + (UNITS[id]?.speed ?? 1) * 0.25, fly } as Wander;
+      g.userData.wander = { cx: tw(c.x + 2), cz: tw(c.y + 2), rx: 1.3, rz: 1.3, tgt: g.position.clone(), pause: rnd(0, 4), speed: 0.7 + (UNITS[id]?.speed ?? 1) * 0.25, fly, ring: true } as Wander;
       this.troops.add(g);
     });
   }

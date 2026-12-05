@@ -17,5 +17,6 @@ export const app = {
   logout: () => {},
   refreshHud: () => {},
   openChat: (_channel?: string) => {},
+  openBuild: () => {},
   showFps: localStorage.getItem('ms.fps') === '1',
 };

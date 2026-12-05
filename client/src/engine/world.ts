@@ -143,6 +143,8 @@ export class World {
   private perf = { t: 0, frames: 0, slow: 0, warm: 0 };
   cam = { x: 0, z: 2, dist: 46, yaw: Math.PI / 4, pitch: 0.95, tx: 0, tz: 2, tdist: 46, tyaw: Math.PI / 4 };
   limits = { min: 14, max: 78 };
+  /** Pulls the camera back on narrow (portrait) screens so a whole base fits across the width. */
+  viewK = 1;
   shakeAmt = 0;
   updaters = new Set<(dt: number, t: number) => void>();
   handler: InputHandler | null = null;
@@ -300,8 +302,10 @@ export class World {
     this.composer?.setSize(w, h);
     this.composer?.setPixelRatio(this.renderer.getPixelRatio());
     this.camera.aspect = w / h;
-    this.camera.fov = w < h ? 46 : 32;
+    this.camera.fov = w < h ? 50 : 32;
     this.camera.updateProjectionMatrix();
+    const halfW = Math.tan((this.camera.fov * Math.PI) / 360) * this.camera.aspect; // horizontal half-view at distance 1
+    this.viewK = Math.min(1.45, Math.max(1, 0.28 / halfW));
   }
 
   // ------------------------------------------------------------ scenery
@@ -849,7 +853,7 @@ float gnz(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
     c.dist += (c.tdist - c.dist) * k; c.yaw += (c.tyaw - c.yaw) * k;
     const pitch = c.pitch + (c.dist - 40) * 0.0035;
     this.zoomKick *= Math.pow(0.12, dt);
-    const dist = c.dist * (1 - this.zoomKick);
+    const dist = c.dist * this.viewK * (1 - this.zoomKick);
     const h = Math.sin(pitch) * dist, r = Math.cos(pitch) * dist;
     let sx = 0, sy = 0;
     if (this.shakeAmt > 0.001) { sx = (Math.random() - 0.5) * this.shakeAmt * 0.6; sy = (Math.random() - 0.5) * this.shakeAmt * 0.6; this.shakeAmt *= Math.pow(0.02, dt); }
@@ -946,7 +950,7 @@ float gnz(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
       if (this.mode === 'hold') { const t = this.tileAt(e.clientX, e.clientY); if (t) this.holdTile = t; return; }
       if (this.mode === 'none' && Math.hypot(e.clientX - p.sx, e.clientY - p.sy) > 8) { this.mode = 'pan'; clearTimeout(this.holdTimer); }
       if (this.mode === 'pan') {
-        const s = this.cam.dist * 0.0021 * (this.camera.fov / 32);
+        const s = this.cam.dist * this.viewK * 0.0021 * (this.camera.fov / 32);
         const fx = Math.sin(this.cam.yaw), fz = Math.cos(this.cam.yaw);
         this.cam.tx -= (dx * fz + dy * fx) * s * 1.0;
         this.cam.tz -= (-dx * fx + dy * fz) * s * 1.0;

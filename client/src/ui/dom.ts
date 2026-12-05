@@ -25,12 +25,25 @@ export function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs?: Record<
 }
 export const $ = (sel: string) => document.querySelector(sel) as HTMLElement;
 
+/** Short numbers: 12,345 → 12.3K. Rounds down, so 99,999 shows 99.9K and never more than you have. */
 export function fmt(n: number): string {
   n = Math.floor(n || 0);
-  if (Math.abs(n) >= 1e9) return (n / 1e9).toFixed(n >= 1e10 ? 0 : 1) + 'B';
-  if (Math.abs(n) >= 1e6) return (n / 1e6).toFixed(n >= 1e7 ? 1 : 2) + 'M';
-  if (Math.abs(n) >= 1e4) return (n / 1e3).toFixed(n >= 1e5 ? 0 : 1) + 'K';
+  const cut = (v: number, d: number) => { const p = 10 ** d; return (Math.trunc(v * p + 1e-9) / p).toFixed(d); };
+  const a = Math.abs(n);
+  if (a >= 1e9) return cut(n / 1e9, a >= 1e10 ? 0 : 1) + 'B';
+  if (a >= 1e6) return cut(n / 1e6, a >= 1e7 ? 1 : 2) + 'M';
+  if (a >= 1e4) return cut(n / 1e3, a >= 1e5 ? 0 : 1) + 'K';
   return n.toLocaleString('en-US');
+}
+
+/** A row of tabs that scrolls sideways: keeps the chosen tab in view and fades the edge while more tabs are hidden. */
+export function tabRow(el: HTMLElement) {
+  const edge = () => el.classList.toggle('more', el.scrollLeft + el.clientWidth < el.scrollWidth - 4);
+  el.addEventListener('scroll', edge, { passive: true });
+  el.addEventListener('click', e => { const t = (e.target as HTMLElement).closest('.tab'); t?.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'smooth' }); });
+  new ResizeObserver(edge).observe(el);
+  requestAnimationFrame(() => { el.querySelector('.tab.on')?.scrollIntoView({ block: 'nearest', inline: 'center' }); edge(); });
+  return el;
 }
 export function fmtTime(sec: number): string {
   sec = Math.max(0, Math.ceil(sec));
@@ -90,6 +103,7 @@ export function modal(title: Child, content: Child, opts: { wide?: boolean; cls?
       (card as any)._tab = i;
     };
     opts.tabs.forEach((t, i) => tabsEl.appendChild(btn(t.label, () => show(i), 'tab')));
+    tabRow(tabsEl);
     show(opts.tab ?? 0);
     (card as any)._show = show;
   } else {
