@@ -1,6 +1,6 @@
 // Generates computer-controlled bases so matchmaking always finds a target,
 // and so practice mode can show bases of any Command Core level.
-import { BUILDINGS, MAP, EDGE, UNITS, GUARDIANS, maxCount, levelCap, guardianSlots, TROOP_IDS } from './data.ts';
+import { BUILDINGS, MAP, EDGE, UNITS, GUARDIANS, HEROES, maxCount, levelCap, guardianSlots, heroCap, TROOP_IDS } from './data.ts';
 import { Rng } from './sim.ts';
 import type { VillageSnap, Loot, SnapB } from './sim.ts';
 
@@ -112,6 +112,11 @@ export function botVillage(core: number, seed: number, trophies = 0): BotBase {
     name: NAMES[Math.floor(rng.next() * NAMES.length)], core, b, guardians, sentinel: sentinel?.l ?? 0,
     coreTroop: coreTroops[Math.floor(rng.next() * coreTroops.length)] ?? 'scrapper', research,
   };
+  // high-level bots keep a Sentinel Prime at home beside their Mech Hangar
+  const hangar = b.find(p => p.t === 'mechHangar');
+  if (hangar && core >= HEROES.sentinelPrime.unlock) {
+    snap.homeHero = { id: 'sentinelPrime', l: Math.max(1, Math.floor(heroCap('sentinelPrime', core) * 0.6)), eq: [], x: hangar.x + 2, y: Math.min(MAP - 1, hangar.y + 4.6) };
+  }
   // loot
   const scale = 3000 * Math.pow(1.5, core - 1) * (0.6 + rng.next() * 0.8);
   const darkScale = core >= 7 ? 60 * Math.pow(1.4, core - 7) * (0.6 + rng.next() * 0.8) : 0;

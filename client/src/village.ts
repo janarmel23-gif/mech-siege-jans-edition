@@ -6,7 +6,7 @@ import * as THREE from 'three';
 import { World, tw, HALF } from './engine/world.ts';
 import type { InputHandler, Tile } from './engine/world.ts';
 import { FX, COL } from './engine/fx.ts';
-import { buildingModel, unitModel, scaffold, wallMats, G, M, P, PAL, GLOW, robotMini } from './engine/models.ts';
+import { buildingModel, unitModel, scaffold, wallMats, G, M, P, PAL, GLOW, robotMini, builderBot } from './engine/models.ts';
 import type { Rig } from './engine/models.ts';
 import { audio } from './engine/audio.ts';
 import { store } from './net.ts';
@@ -14,9 +14,14 @@ import { AURAS } from '../../shared/shop.ts';
 import { BUILDINGS, MAP, EDGE, FROSTFALL, frostfallUnlocked, isDecember, guardianSlots, GUARDIANS, prodCap, UNITS, RES } from '../../shared/data.ts';
 import { areaFree, buildingAt, collectable, jobFor, bLevel, coreLevel } from '../../shared/economy.ts';
 import type { Bld } from '../../shared/economy.ts';
-import { h, fmtTime, toast, resIcon } from './ui/dom.ts';
+import { h, fmtTime, toast, resIcon, flyIcons } from './ui/dom.ts';
 
-interface Obj { g: THREE.Group; rig: Rig; level: number; type: string; building: boolean; scaf?: THREE.Group; bot?: THREE.Group; t0: number }
+interface Obj { g: THREE.Group; rig: Rig; level: number; type: string; building: boolean; scaf?: THREE.Group; bot?: THREE.Group; t0: number; popT?: number }
+/** A Builder Bot walking from its Builder Bay to a job site, working there, and walking home again. */
+interface Walker { g: THREE.Group; rig: Rig; state: 'go' | 'work' | 'back'; target: THREE.Vector3; home: THREE.Vector3; site: THREE.Vector3; t: number; lastHit: number }
+/** Robots idling around the base pick a spot, walk to it, then pause. */
+interface Wander { cx: number; cz: number; rx: number; rz: number; tgt: THREE.Vector3; pause: number; speed: number; fly: number }
+const rnd = (a: number, b: number) => a + Math.random() * (b - a);
 
 export function buildWallMeshes(walls: { x: number; y: number; l: number }[]): THREE.Group {
   const grp = new THREE.Group();
@@ -47,7 +52,10 @@ export function buildWallMeshes(walls: { x: number; y: number; l: number }[]): T
   return grp;
 }
 
-export function animateRig(rig: Rig, t: number, dt: number, moving = false, attacking = false, speed = 1) {
+/** Timing of the last attack, so arms can wind up, strike and recover instead of flapping. */
+export interface AtkInfo { since: number; period: number }
+const clamp01 = (x: number) => Math.max(0, Math.min(1, x));
+export function animateRig(rig: Rig, t: number, dt: number, moving = false, attacking = false, speed = 1, atk?: AtkInfo) {
   if (rig.spin) for (const s of rig.spin) if (s.speed) s.o.rotation[s.axis] += s.speed * dt * speed;
   if (rig.pulse) for (const p of rig.pulse) { const k = 1 + Math.sin(t * 3 + p.id) * 0.08; p.scale.setScalar(k * (p.userData.s0 ?? (p.userData.s0 = p.scale.x))); }
   if (rig.bob) for (const b of rig.bob) { b.userData.y0 ??= b.position.y; b.position.y = b.userData.y0 + Math.sin(t * 2 + b.id) * 0.12; }
@@ -59,7 +67,28 @@ export function animateRig(rig: Rig, t: number, dt: number, moving = false, atta
   if (rig.body) { rig.body.userData.y0 ??= rig.body.position.y; rig.body.position.y = rig.body.userData.y0 + (moving ? Math.abs(Math.sin(ph)) * 0.06 : Math.sin(t * 2) * 0.015) + (rig.flyH ? Math.sin(t * 2.2) * 0.12 : 0); }
   if (rig.armL && !attacking) rig.armL.rotation.x = moving ? -Math.sin(ph) * 0.5 : Math.sin(t * 1.5) * 0.05;
   if (rig.armR && rig.armR.userData.rx0 === undefined) rig.armR.userData.rx0 = rig.armR.rotation.x;
-  if (rig.armR) rig.armR.rotation.x = rig.armR.userData.rx0 + (attacking ? -Math.abs(Math.sin(t * 12)) * 0.9 : moving ? Math.sin(ph) * 0.4 : 0);
+  let lean = 0;
+  if (rig.armR) {
+    let a = moving ? Math.sin(ph) * 0.4 : 0;
+    if (attacking && atk) {
+      const s = atk.since, per = Math.max(0.35, atk.period);
+      if (rig.melee) {
+        // wind up overhead before the blow, strike through, then recover
+        if (s < 0.1) { a = -2.0 + 2.5 * (s / 0.1); lean = 0.16; }
+        else if (s < 0.35) { a = 0.5 * (1 - (s - 0.1) / 0.25); lean = 0.16 * (1 - (s - 0.1) / 0.25); }
+        else { const w = clamp01((s - (per - 0.45)) / 0.45); a = -2.0 * w * w; lean = -0.07 * w; }
+      } else {
+        // a sharp recoil on each shot
+        const kick = s < 0.14 ? 1 - s / 0.14 : 0;
+        a = -kick * 0.32; lean = -kick * 0.07;
+      }
+    } else if (attacking) a = -Math.abs(Math.sin(t * 12)) * 0.9;
+    rig.armR.rotation.x = rig.armR.userData.rx0 + a;
+  }
+  if (rig.body && rig.legL) rig.body.rotation.x = rig.body.rotation.x + (lean - rig.body.rotation.x) * Math.min(1, dt * 18);
+  if (rig.barrels && atk && attacking) for (const br of rig.barrels) { br.userData.z0 ??= br.position.z; br.position.z = br.userData.z0 - (atk.since < 0.15 ? (1 - atk.since / 0.15) * 0.12 : 0); }
+  if (rig.cape) rig.cape.rotation.x = rig.cape.rotation.x + ((moving ? 0.32 + Math.sin(ph * 2) * 0.05 : 0.06 + Math.sin(t * 1.4) * 0.05) - rig.cape.rotation.x) * Math.min(1, dt * 6);
+  if (rig.head && !attacking && !moving && rig.legL) rig.head.rotation.y = Math.sin(t * 0.6) * 0.35 * Math.max(0, Math.sin(t * 0.23));
   if (rig.wings) rig.wings.forEach((w, i) => w.rotation.z = Math.sin(t * 6) * 0.5 * (i ? -1 : 1));
   if (rig.tool && rig.spin) for (const s of rig.spin) if (s.o === rig.tool) s.o.rotation.x += (attacking ? 30 : 0) * dt;
 }
@@ -83,7 +112,11 @@ export class Village implements InputHandler {
   moving: { uid: number; x: number; y: number; ox: number; oy: number; foot: THREE.Mesh } | null = null;
   guardMode: { list: { t: string; x: number; y: number }[]; type: string; group: THREE.Group; drag: number } | null = null;
   active = false;
-  heroKey = ''; troopKey = ''; guardKey = ''; ffKey = ''; auraKey = '';
+  heroKey = ''; troopKey = ''; guardKey = ''; ffKey = ''; auraKey = ''; patrolKey = '';
+  walkers = new Map<number, Walker>();
+  walkerGroup = new THREE.Group();
+  patrol = new THREE.Group();
+  booted = false;
   auraG: THREE.Group | null = null;
   onSelect: (uid: number | null) => void = () => {};
   onPlaceChange: () => void = () => {};
@@ -103,7 +136,8 @@ export class Village implements InputHandler {
     this.world.clearRoot(); this.fx.clear();
     this.objs.clear(); this.wallGroup = null; this.wallKey = ''; this.heroKey = ''; this.troopKey = ''; this.guardKey = ''; this.ffKey = ''; this.auraKey = ''; if (this.auraG) { this.world.root.remove(this.auraG); this.auraG = null; }
     this.extras = new THREE.Group(); this.heroes = new THREE.Group(); this.guardians = new THREE.Group(); this.troops = new THREE.Group(); this.ffGroup = new THREE.Group();
-    this.world.root.add(this.extras, this.heroes, this.guardians, this.troops, this.ffGroup, this.selRing);
+    this.walkerGroup = new THREE.Group(); this.patrol = new THREE.Group(); this.walkers.clear(); this.patrolKey = ''; this.booted = false;
+    this.world.root.add(this.extras, this.heroes, this.guardians, this.troops, this.ffGroup, this.selRing, this.walkerGroup, this.patrol);
     this.world.handler = this;
     this.world.limits = { min: 14, max: 78 };
     this.world.updaters.add(this.upd);
@@ -135,20 +169,19 @@ export class Village implements InputHandler {
       const building = b.l === 0 || !!job;
       let o = this.objs.get(b.u);
       const lvl = Math.max(1, b.l);
+      let pop = false;
       if (o && (o.level !== b.l || o.building !== building)) {
-        if (o.level !== b.l && b.l > 0 && o.level >= 0 && this.active && o.t0 < performance.now() - 500) this.celebrate(b);
+        if (o.level !== b.l && b.l > 0 && o.level >= 0 && this.active && o.t0 < performance.now() - 500) { this.celebrate(b); pop = true; }
+        if (o.building && !building) pop = true;
         this.world.root.remove(o.g); o = undefined;
-      }
+      } else if (!o && this.booted) pop = true;
       if (!o) {
         const { g, rig } = b.l === 0 ? { g: new THREE.Group(), rig: { height: 1.5 } as Rig } : buildingModel(b.t, lvl);
         const d = BUILDINGS[b.t];
         if (b.l === 0) P(g, G.rbox, PAL.concrete, [0, 0.08, 0], [d.size - 0.2, 0.16, d.size - 0.2]);
         o = { g, rig, level: b.l, type: b.t, building, t0: performance.now() };
-        if (building) {
-          o.scaf = scaffold(d.size); g.add(o.scaf);
-          const bot = new THREE.Group(); robotMini(bot, PAL.yellow, GLOW.cyan, 0.5);
-          bot.position.set(d.size / 2 + 0.1, 0, d.size / 2 - 0.3); g.add(bot); o.bot = bot;
-        }
+        if (building) { o.scaf = scaffold(d.size); g.add(o.scaf); }
+        if (pop) o.popT = performance.now();
         g.userData.uid = b.u;
         this.world.root.add(g);
         this.objs.set(b.u, o);
@@ -166,8 +199,101 @@ export class Village implements InputHandler {
       this.wallGroup = buildWallMeshes(walls);
       this.world.root.add(this.wallGroup);
     }
-    this.syncHeroes(); this.syncTroops(); this.syncGuardians(); this.syncFrostfall(now); this.syncCosmetics();
+    this.syncHeroes(); this.syncTroops(); this.syncGuardians(); this.syncFrostfall(now); this.syncCosmetics(); this.syncWalkers(); this.syncPatrol();
     if (this.selected !== null) this.placeSelRing();
+    this.booted = true;
+  }
+
+  /** One Builder Bot per builder job: it walks from the nearest Builder Bay to the site, works, then walks home. */
+  syncWalkers() {
+    const s = store.state;
+    const huts = s.b.filter(b => b.t === 'builderHut' && b.l >= 1).map(b => new THREE.Vector3(tw(b.x + 1), 0, tw(b.y + 2.3)));
+    const live = new Set<number>();
+    for (const j of s.jobs) {
+      if (j.k !== 'b') continue;
+      const b = s.b.find(x => x.u === Number(j.tgt)); if (!b) continue;
+      live.add(j.id);
+      if (this.walkers.has(j.id)) continue;
+      const d = BUILDINGS[b.t];
+      const site = new THREE.Vector3(tw(b.x + d.size / 2) + d.size / 2 + 0.25, 0, tw(b.y + d.size / 2) + d.size / 2 - 0.4);
+      let home = huts[0] ?? site.clone();
+      for (const hpos of huts) if (hpos.distanceToSquared(site) < home.distanceToSquared(site)) home = hpos;
+      const { g, rig } = builderBot();
+      const walk = this.booted && home.distanceTo(site) > 1;
+      g.position.copy(walk ? home : site);
+      this.walkerGroup.add(g);
+      this.walkers.set(j.id, { g, rig, state: walk ? 'go' : 'work', target: site, home: home.clone(), site, t: Math.random(), lastHit: 0 });
+    }
+    for (const [id, w] of this.walkers) if (!live.has(id) && w.state !== 'back') { w.state = 'back'; w.target = w.home; }
+  }
+  /** Drones from the Drone Bay patrol in slow loops over the base. */
+  syncPatrol() {
+    const bay = bLevel(store.state, 'droneBay');
+    const key = String(Math.min(3, bay > 0 ? 1 + Math.floor(bay / 3) : 0));
+    if (key === this.patrolKey) return;
+    this.patrolKey = key;
+    this.patrol.clear();
+    for (let i = 0; i < Number(key); i++) {
+      const { g } = unitModel(i % 2 ? 'medBot' : 'sparkDrone', 0);
+      g.userData.orbit = { r: 9 + i * 4, speed: (i % 2 ? -1 : 1) * (0.12 + i * 0.03), ph: i * 2.1, hgt: 5 + i * 0.8 };
+      g.scale.setScalar(1.2);
+      this.patrol.add(g);
+    }
+  }
+  updateLife(dt: number, t: number) {
+    // builders
+    for (const [id, w] of this.walkers) {
+      if (w.state === 'go' || w.state === 'back') {
+        const d = w.target.clone().sub(w.g.position); d.y = 0;
+        const len = d.length(), step = 2.4 * dt;
+        if (len <= step) {
+          w.g.position.copy(w.target);
+          if (w.state === 'back') { this.walkerGroup.remove(w.g); this.walkers.delete(id); continue; }
+          w.state = 'work';
+          this.fx.dust(w.g.position.clone(), 0.15);
+        } else {
+          w.g.position.addScaledVector(d, step / len);
+          w.g.rotation.y = Math.atan2(d.x, d.z);
+        }
+        animateRig(w.rig, t + id, dt, true, false, 1.3);
+      } else {
+        // face the building and hammer away, throwing sparks on each blow
+        w.g.rotation.y = Math.atan2(-1, -0.6);
+        w.t += dt;
+        const per = 0.55, since = w.t % per;
+        if (since < w.lastHit) this.fx.hitSparks(w.g.position.clone().add(new THREE.Vector3(-0.35, 0.35, -0.2)), COL.spark, 4);
+        w.lastHit = since;
+        animateRig(w.rig, t + id, dt, false, true, 1, { since, period: per });
+      }
+    }
+    // troops and robots idle about
+    const wander = (g: THREE.Object3D, i: number) => {
+      const w = g.userData.wander as Wander | undefined;
+      const rig = g.userData.rig as Rig;
+      if (!w) { animateRig(rig, t + i, dt); return; }
+      if (w.pause > 0) { w.pause -= dt; animateRig(rig, t + i * 0.7, dt); return; }
+      const d = w.tgt.clone().sub(g.position); d.y = 0;
+      const len = d.length(), step = w.speed * dt;
+      if (len <= step) {
+        w.pause = rnd(1, 4.5);
+        w.tgt.set(w.cx + rnd(-w.rx, w.rx), w.fly, w.cz + rnd(-w.rz, w.rz));
+      } else {
+        g.position.addScaledVector(d, step / len);
+        const a = Math.atan2(d.x, d.z);
+        let da = a - g.rotation.y; while (da > Math.PI) da -= Math.PI * 2; while (da < -Math.PI) da += Math.PI * 2;
+        g.rotation.y += da * Math.min(1, dt * 8);
+      }
+      animateRig(rig, t + i * 0.7, dt, len > step);
+    };
+    this.troops.children.forEach(wander);
+    this.heroes.children.forEach(wander);
+    // patrol drones
+    for (const g of this.patrol.children) {
+      const o = g.userData.orbit; const a = t * o.speed + o.ph;
+      g.position.set(Math.cos(a) * o.r, o.hgt + Math.sin(t * 1.3 + o.ph) * 0.4, Math.sin(a) * o.r);
+      g.rotation.y = -a + (o.speed > 0 ? Math.PI : 0);
+      animateRig(g.userData.rig, t, dt);
+    }
   }
 
   celebrate(b: Bld) {
@@ -187,13 +313,15 @@ export class Village implements InputHandler {
     this.heroes.clear();
     if (!hangar) return;
     const ids = Object.keys(s.heroes);
+    const cx = tw(hangar.x + 2), cz = tw(hangar.y + 3.6);
     ids.forEach((id, i) => {
       const { g } = unitModel(id, 0, s.heroes[id].skin);
-      const col = i % 3, row = Math.floor(i / 3);
-      g.position.set(tw(hangar.x + 0.8 + col * 1.2), 0, tw(hangar.y + 2.6 + row * 1.2));
-      if (g.userData.rig.flyH) g.position.y = 0.6;
+      const col = i % 4, row = Math.floor(i / 4);
+      const fly = g.userData.rig.flyH ? 0.6 : 0;
+      g.position.set(tw(hangar.x + 0.6 + col * 0.95), fly, tw(hangar.y + 2.8 + row * 0.9));
       g.scale.setScalar(0.8);
       g.userData.hero = id;
+      g.userData.wander = { cx, cz, rx: 1.7, rz: 1.1, tgt: g.position.clone(), pause: rnd(0, 3), speed: 0.9, fly } as Wander;
       this.heroes.add(g);
     });
   }
@@ -212,9 +340,11 @@ export class Village implements InputHandler {
       const a = (i / Math.max(1, list.length)) * Math.PI * 2 * camps.length;
       const { g } = unitModel(id, 0);
       const r = 1.2 + (i % 2) * 0.35;
-      g.position.set(tw(c.x + 2) + Math.cos(a) * r, g.userData.rig.flyH ? Math.min(1.5, g.userData.rig.flyH) : 0, tw(c.y + 2) + Math.sin(a) * r);
+      const fly = g.userData.rig.flyH ? Math.min(1.5, g.userData.rig.flyH) : 0;
+      g.position.set(tw(c.x + 2) + Math.cos(a) * r, fly, tw(c.y + 2) + Math.sin(a) * r);
       g.rotation.y = -a + Math.PI / 2;
       g.scale.setScalar(UNITS[id]?.scale ? Math.min(1, UNITS[id].scale + 0.25) : 0.7);
+      g.userData.wander = { cx: tw(c.x + 2), cz: tw(c.y + 2), rx: 1.5, rz: 1.5, tgt: g.position.clone(), pause: rnd(0, 4), speed: 0.7 + (UNITS[id]?.speed ?? 1) * 0.25, fly } as Wander;
       this.troops.add(g);
     });
   }
@@ -290,13 +420,20 @@ export class Village implements InputHandler {
     for (const [u, o] of this.objs) {
       animateRig(o.rig, t, dt);
       if (o.rig.turret && !o.building) o.rig.turret.rotation.y = Math.sin(t * 0.3 + u) * 1.2;
-      if (o.bot) { o.bot.position.y = Math.abs(Math.sin(t * 6 + u)) * 0.1; if (Math.random() < dt * 3) this.fx.hitSparks(o.g.position.clone().add(new THREE.Vector3(o.bot.position.x - 0.3, 0.5, o.bot.position.z)), COL.spark, 3); }
       if (o.rig.smoke && Math.random() < dt * 2) for (const sp of o.rig.smoke) this.fx.smoke(o.g.position.clone().add(sp), 1, 0.35, false);
-      if (u === this.selected) { const k = Math.max(0, 1 - (performance.now() - (o.g.userData.selT ?? 0)) / 300); o.g.scale.setScalar(1 + Math.sin(k * Math.PI) * 0.08); }
-      else if (o.g.scale.x !== 1) o.g.scale.setScalar(1);
+      // squash and stretch: a springy pop when built or upgraded, a squish when tapped
+      const nowMs = performance.now();
+      const pk = o.popT !== undefined ? (nowMs - o.popT) / 650 : 2;
+      const sk = u === this.selected ? (nowMs - (o.g.userData.selT ?? 0)) / 380 : 2;
+      if (pk < 1) {
+        const base = 0.55 + 0.45 * Math.min(1, pk * 3.5), wob = Math.sin(pk * Math.PI * 3) * 0.14 * (1 - pk);
+        o.g.scale.set(base - wob * 0.5, base + wob, base - wob * 0.5);
+      } else if (sk < 1) {
+        const wob = Math.sin(sk * Math.PI * 2) * 0.09 * (1 - sk);
+        o.g.scale.set(1 + wob * 0.5, 1 - wob, 1 + wob * 0.5);
+      } else if (o.g.scale.x !== 1 || o.g.scale.y !== 1) { o.g.scale.setScalar(1); o.popT = undefined; }
     }
-    this.heroes.children.forEach((g, i) => { animateRig(g.userData.rig, t + i, dt); g.rotation.y = Math.sin(t * 0.4 + i) * 0.6; });
-    this.troops.children.forEach((g, i) => animateRig(g.userData.rig, t + i * 0.7, dt));
+    this.updateLife(dt, t);
     this.guardians.children.forEach((g, i) => animateRig(g.userData.rig, t + i, dt));
     if (this.guardMode) this.guardMode.group.children.forEach((g, i) => animateRig(g.userData.rig, t + i, dt));
     this.ffGroup.children.forEach((g, i) => { const r = g.userData.rig as Rig | undefined; if (r) animateRig(r, t + i, dt); });
@@ -366,6 +503,9 @@ export class Village implements InputHandler {
         const l = h('div', { class: 'lbl loot', style: { left: `${p.x}px`, top: `${p.y}px`, color: RES[d.prod!.res].color } }, `+${amt.toLocaleString()}`);
         document.getElementById('labels')!.appendChild(l);
         setTimeout(() => l.remove(), 1300);
+        o.popT = performance.now() - 250;
+        const r = d.prod!.res;
+        flyIcons(p, document.querySelector(`.resbar[data-res="${r}"]`), () => resIcon(r), Math.min(10, 4 + Math.floor(Math.log10(amt + 1))));
       }
     }
   }

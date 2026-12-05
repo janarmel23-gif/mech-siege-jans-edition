@@ -14,7 +14,7 @@ import { buildWallMeshes, animateRig } from './village.ts';
 import { Battle } from '../../shared/sim.ts';
 import type { BattleSetup, InputEv, SB, SU, RenderEv, BattleResult, Loot } from '../../shared/sim.ts';
 import { BUILDINGS, UNITS, SPELLS, HEROES, SQUADS, TICK, TPS, PREP_SECONDS, FAST_FORWARD_AFTER, BATTLE_TICKS, PETS, GUARDIANS } from '../../shared/data.ts';
-import { h, btn, fmt, toast, stars, resIcon, modal, fmtTime } from './ui/dom.ts';
+import { h, btn, fmt, toast, stars, resIcon, modal, fmtTime, flyIcons, countUp, confetti, bump } from './ui/dom.ts';
 import { api, store } from './net.ts';
 
 export interface BattleStart {
@@ -22,8 +22,9 @@ export interface BattleStart {
   defender: { name: string; trophies: number; core: number }; stakes?: { win: number; lose: number }; totalLoot?: Loot;
   events?: InputEv[]; replayMeta?: { attacker: string; defender: string; stars: number; pct: number; id?: string };
 }
-interface BObj { g: THREE.Group; rig: Rig; b: SB; lastHp: number; hpBar?: THREE.Group; ice?: THREE.Mesh; dead: boolean; shakeT: number }
-interface UObj { g: THREE.Group; rig: Rig; u: SU; hpBar: THREE.Group; ring?: THREE.Mesh; dying: number; flyH: number }
+interface BObj { g: THREE.Group; rig: Rig; b: SB; lastHp: number; hpBar?: THREE.Group; ice?: THREE.Mesh; dead: boolean; shakeT: number; squashT: number; collapse: number; mark?: THREE.Group; lootRes?: 'gold' | 'plasma' | 'dark' }
+interface UObj { g: THREE.Group; rig: Rig; u: SU; hpBar: THREE.Group; ring?: THREE.Mesh; dying: number; flyH: number; base: number; born: number; drop: number; landed: boolean; fallV: number; crashed: boolean; headV?: THREE.Vector3 }
+const LOOT_COL: Record<string, THREE.Color> = { gold: new THREE.Color(0xffd23f), plasma: new THREE.Color(0xff4fd8), dark: new THREE.Color(0x9d6bff) };
 
 const BAR_BG = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.65, depthTest: false });
 const BAR_ATK = new THREE.MeshBasicMaterial({ color: 0x5cff6a, depthTest: false });
@@ -38,7 +39,7 @@ function hpBar(w: number, mat: THREE.Material) {
 }
 function setBar(g: THREE.Group, frac: number) { const w = g.userData.w, fg = g.userData.fg as THREE.Mesh; fg.scale.x = Math.max(0.001, w * frac); fg.position.x = -(w - w * frac) / 2; }
 
-const SHOT_SOUND: Record<string, string> = { cannon: 'cannon', bullet: 'shot', mortar: 'cannon', flak: 'rocket', zap: 'zap', spark: 'zap', rocket: 'rocket', scatter: 'cannon', thorn: 'shot', gunner: 'shot', voltRanger: 'shot', arcMage: 'zap', teslaColossus: 'zap', hoverWraith: 'shot', lancerPrime: 'shot', aegisCore: 'shot', sniperDrone: 'shot', wraithling: 'shot', sparkDrone: 'zap', infernoDrake: 'rocket', airship: 'boom' };
+const SHOT_SOUND: Record<string, string> = { empressVela: 'zap', mirror: 'zap', forgeWarden: 'zap', tidebreaker: 'shot', sentinelPrime: 'cannon', fieldTurret: 'shot', crownFalcon: 'melee', cannon: 'cannon', bullet: 'shot', mortar: 'cannon', flak: 'rocket', zap: 'zap', spark: 'zap', rocket: 'rocket', scatter: 'cannon', thorn: 'shot', gunner: 'shot', voltRanger: 'shot', arcMage: 'zap', teslaColossus: 'zap', hoverWraith: 'shot', lancerPrime: 'shot', aegisCore: 'shot', sniperDrone: 'shot', wraithling: 'shot', sparkDrone: 'zap', infernoDrake: 'rocket', airship: 'boom' };
 const DELAYED_BOOM = new Set(['mortar', 'scatter', 'rocket']);
 
 export class BattleView implements InputHandler {
@@ -65,6 +66,12 @@ export class BattleView implements InputHandler {
   private upd = (dt: number, t: number) => this.update(dt, t);
   private lastWarn = 0;
   private zoneFx = 0;
+  /** Seconds of slow motion left (hero abilities). */
+  private slowmo = 0;
+  private smokers: { x: number; z: number; until: number; size: number }[] = [];
+  private bond: { line: THREE.Line; a: number; b: number } | null = null;
+  private lastDestroy = { x: 0, z: 0 };
+  private bumpKey = '';
 
   constructor(world: World, fx: FX) { this.world = world; this.fx = fx; }
 
@@ -77,6 +84,7 @@ export class BattleView implements InputHandler {
     this.speed = 1; this.acc = 0; this.done = false; this.sel = null; this.paused = false; this.left = false; this.replayStarted = false;
     this.world.clearRoot(); this.fx.clear();
     this.bObjs.clear(); this.uObjs.clear(); this.wallGroup = null;
+    this.slowmo = 0; this.smokers = []; this.bond = null;
     this.world.handler = this;
     this.world.limits = { min: 12, max: 72 };
     this.world.focus(0, 2, 50);
@@ -87,7 +95,9 @@ export class BattleView implements InputHandler {
       g.position.set(tw(b.cx), 0, tw(b.cy));
       if (b.up) g.add(scaffold(b.size));
       this.world.root.add(g);
-      this.bObjs.set(b.uid, { g, rig, b, lastHp: b.hp, dead: false, shakeT: 0 });
+      const L = d.setup.loot[b.uid];
+      const lootRes = L ? (L.gold >= L.plasma && L.gold >= L.dark ? 'gold' : L.plasma >= L.dark ? 'plasma' : 'dark') as BObj['lootRes'] : undefined;
+      this.bObjs.set(b.uid, { g, rig, b, lastHp: b.hp, dead: false, shakeT: 0, squashT: -9, collapse: -1, lootRes: L && L.gold + L.plasma + L.dark > 0 ? lootRes : undefined });
     }
     this.rebuildWalls();
     this.world.updaters.add(this.upd);
@@ -179,13 +189,16 @@ export class BattleView implements InputHandler {
         c.k === 'h' ? (canAbility ? h('div', { class: 'n' }, '⚡') : null) : h('div', { class: 'n' }, `x${c.n}`),
         hero && !hero.dead ? h('div', { class: 'hp bar' }, h('div', { style: { width: `${(hero.hp / hero.maxHp) * 100}%` } })) : null,
         h('div', { class: 'lv' }, canAbility ? HEROES[c.id].ability.name : c.label));
+      if (this.bumpKey === c.k + c.id) { el.classList.add('bump'); this.bumpKey = ''; }
       el.addEventListener('pointerdown', e => {
         e.stopPropagation();
         audio.unlock();
-        if (canAbility) { this.queue({ k: 'a', id: c.id }); audio.play('ability'); return; }
+        if (canAbility) { this.queue({ k: 'a', id: c.id }); audio.play('ability'); this.bumpKey = c.k + c.id; return; }
         if (c.n <= 0) return;
         this.sel = { k: c.k, id: c.id };
         audio.play('click');
+        this.bumpKey = c.k + c.id;
+        if (c.k === 'h' && HEROES[c.id]?.amphibious) toast(`${HEROES[c.id].name} can wade ashore inside the red zone`, 'good');
         this.world.setZone(c.k === 's' ? null : this.battle.noDeploy);
         this.renderCards();
       });
@@ -226,7 +239,7 @@ export class BattleView implements InputHandler {
     const r = this.battle.remaining;
     const left = (k === 'd' ? r.troops[id] : k === 'q' ? r.squads[id] : k === 's' ? r.spells[id] : r.heroes.has(id) ? 1 : 0) - this.pending(k, id);
     if (!(left > 0)) { this.autoSelect(); this.renderCards(); return false; }
-    if (k !== 's' && !this.battle.canDeployAt(t.fx, t.fy)) {
+    if (k !== 's' && !this.battle.canDeploy(k, id, t.fx, t.fy)) {
       if (performance.now() - this.lastWarn > 1200) { this.lastWarn = performance.now(); toast('You can\'t deploy inside the red zone', 'error'); }
       return fromHold;
     }
@@ -273,7 +286,8 @@ export class BattleView implements InputHandler {
       this.els.timer.textContent = fmtTime(this.prep);
       if (this.prep <= 0) { this.prep = 0; this.battle.step(); this.renderActions(); }
     } else if (!b.ended && !this.paused) {
-      this.acc += dt * this.speed;
+      this.acc += dt * this.speed * (this.slowmo > 0 ? 0.3 : 1);
+      this.slowmo = Math.max(0, this.slowmo - dt);
       let n = 0;
       while (this.acc >= TICK && n++ < 50) {
         this.acc -= TICK;
@@ -301,7 +315,18 @@ export class BattleView implements InputHandler {
     }
     this.els.pct.textContent = `${b.pct}%`;
     const st = b.stars;
-    if (st !== (this.els.stars as any)._n) { (this.els.stars as any)._n = st; this.els.stars.innerHTML = ''; this.els.stars.appendChild(stars(st)); if (st > 0) audio.play('star'); }
+    if (st !== (this.els.stars as any)._n) {
+      const prev = (this.els.stars as any)._n ?? 0;
+      (this.els.stars as any)._n = st;
+      if (st > prev && !this.replay) this.flyStar(prev, st); else { this.els.stars.innerHTML = ''; this.els.stars.appendChild(stars(st)); }
+      if (st > 0) audio.play('star');
+    }
+    this.updateBond();
+    for (let i = this.smokers.length - 1; i >= 0; i--) {
+      const sm = this.smokers[i];
+      if (this.world.time > sm.until) { this.smokers.splice(i, 1); continue; }
+      if (Math.random() < dt * 2.5) this.fx.smoke(new THREE.Vector3(sm.x, 0.3, sm.z), 1, sm.size, Math.random() < 0.6);
+    }
     if (this.data.totalLoot) {
       const L = this.data.totalLoot;
       this.els.lootG.textContent = fmt(Math.max(0, L.gold - b.loot.gold)); this.els.lootP.textContent = fmt(Math.max(0, L.plasma - b.loot.plasma)); this.els.lootD.textContent = fmt(Math.max(0, L.dark - b.loot.dark));
@@ -326,18 +351,42 @@ export class BattleView implements InputHandler {
         const team: 0 | 1 = u.side === 0 ? 0 : 1;
         const { g, rig } = unitModel(u.type, team, u.skin);
         const scale = u.cls === 'hero' ? 1 : u.cls === 'guardian' && UNITS[u.type] ? (UNITS[u.type].scale + 0.25) : UNITS[u.type] ? UNITS[u.type].scale + 0.25 : PETS[u.type] ? 0.9 : 1;
-        g.scale.setScalar(Math.min(1.6, scale));
+        const base = Math.min(1.6, scale);
+        g.scale.setScalar(base);
         const bar = hpBar(u.cls === 'hero' ? 1.2 : 0.7, u.side === 0 ? (u.cls === 'hero' ? BAR_HERO : BAR_ATK) : BAR_DEF);
         bar.visible = false;
         this.world.root.add(g, bar);
         const flyH = rig.flyH ?? 0;
-        o = { g, rig, u, hpBar: bar, dying: 0, flyH };
+        // attackers drop in from the sky (robots arrive on a beam); summons and defenders pop out
+        const drop = u.side === 0 && (u.cls === 'troop' || u.cls === 'hero') && this.battle.tick > 0 ? (u.cls === 'hero' ? 0.5 : 0.32) : 0;
+        o = { g, rig, u, hpBar: bar, dying: 0, flyH, base, born: this.world.time, drop, landed: !drop, fallV: 0, crashed: false };
         this.uObjs.set(u.id, o);
-        if (u.side === 0 && u.cls !== 'pet') { this.fx.dust(new THREE.Vector3(tw(u.x), 0, tw(u.y)), 0.2); }
+        if (u.cls === 'hero' && drop) { const p = new THREE.Vector3(tw(u.x), 0.2, tw(u.y)); this.fx.lightning(p.clone().setY(16), p, COL.gold, 0.35); this.fx.lightning(p.clone().setY(16).add(new THREE.Vector3(0.3, 0, 0)), p, COL.white, 0.25); }
         if (flyH) g.position.y = flyH;
       }
       const x = u.px + (u.x - u.px) * alpha, y = u.py + (u.y - u.py) * alpha;
-      o.g.position.set(tw(x), o.flyH, tw(y));
+      const age = this.world.time - o.born;
+      let yOff = 0;
+      if (!o.landed) {
+        const k = Math.min(1, age / o.drop);
+        yOff = (1 - k) * (1 - k) * (u.cls === 'hero' ? 10 : 6);
+        if (k >= 1) {
+          o.landed = true;
+          const p = new THREE.Vector3(tw(x), 0, tw(y));
+          this.fx.dust(p, u.cls === 'hero' ? 0.7 : 0.25);
+          if (u.cls === 'hero') { this.fx.ring(p.x, p.z, 2.2, COL.gold, 0.5, 0.3); this.world.shake(0.25); this.world.punch(0.03); audio.play('boom', 0.5); }
+        }
+        o.g.scale.setScalar(o.base);
+      } else if (age < 0.35 && !o.drop) {
+        // pop in with a squash-and-stretch overshoot
+        const k = age / 0.35, e = 1 + Math.sin(k * Math.PI) * 0.25 * (1 - k);
+        o.g.scale.set(o.base * Math.min(1, k * 1.6) * (2 - e), o.base * Math.min(1, k * 1.6) * e, o.base * Math.min(1, k * 1.6) * (2 - e));
+      } else if (o.landed && age < o.drop + 0.25) {
+        // landing squash
+        const k = (age - o.drop) / 0.25, sq = Math.sin(Math.max(0, k) * Math.PI) * 0.18;
+        o.g.scale.set(o.base * (1 + sq * 0.6), o.base * (1 - sq), o.base * (1 + sq * 0.6));
+      } else if (o.g.scale.x !== o.base) o.g.scale.setScalar(o.base);
+      o.g.position.set(tw(x), o.flyH + yOff, tw(y));
       const ang = Math.atan2(u.fx, u.fy);
       let da = ang - o.g.rotation.y; while (da > Math.PI) da -= Math.PI * 2; while (da < -Math.PI) da += Math.PI * 2;
       o.g.rotation.y += da * 0.25;
@@ -357,26 +406,70 @@ export class BattleView implements InputHandler {
   }
   animateUnits(dt: number, t: number) {
     for (const [id, o] of this.uObjs) {
-      if (o.dying) {
-        o.dying += dt;
-        o.g.rotation.x = Math.min(1.4, o.dying * 4);
-        o.g.position.y = Math.max(0, o.g.position.y - dt * (o.flyH ? 8 : 0.5));
-        o.g.scale.multiplyScalar(1 - dt * 1.2);
-        if (o.dying > 0.7) { this.world.root.remove(o.g, o.hpBar); this.uObjs.delete(id); }
-        continue;
-      }
+      if (o.dying) { this.animateDeath(id, o, dt); continue; }
       const u = o.u;
       const moving = u.state === 'move' && (Math.abs(u.x - u.px) + Math.abs(u.y - u.py)) > 0.0005;
-      const attacking = this.battle.tick - u.lastAtk < 6;
-      animateRig(o.rig, t + id * 0.37, dt * (this.paused ? 0 : 1), moving, attacking, Math.min(2, this.speed));
+      const since = (this.battle.tick - u.lastAtk + Math.min(1, this.acc / TICK)) / TPS;
+      const attacking = u.state === 'attack' && since < u.rate + 0.6;
+      animateRig(o.rig, t + id * 0.37, dt * (this.paused ? 0 : 1), moving, attacking, Math.min(2, this.speed), { since, period: u.rate });
       if (u.frozen > this.battle.tick && Math.random() < 0.1) this.fx.burst(o.g.position.clone().setY(o.flyH + 0.5), 1, COL.ice, { speed: 0.4, size: 0.25, life: 0.6 });
     }
   }
+  /** Robots break apart: knees buckle, the head pops off, it topples in sparks and smoke, then sinks away. Flyers spin down and crash. */
+  animateDeath(id: number, o: UObj, dt: number) {
+    if (this.paused) return;
+    o.dying += dt;
+    const d = o.dying, g = o.g;
+    const small = o.base < 0.95 && o.u.cls !== 'hero';
+    const end = small ? 1.3 : 2.4;
+    if (o.flyH && !o.crashed) {
+      o.fallV += 14 * dt;
+      g.position.y = Math.max(0.15, g.position.y - o.fallV * dt);
+      g.rotation.z += dt * 5; g.rotation.x = Math.min(0.9, g.rotation.x + dt * 1.5);
+      if (Math.random() < dt * 30) this.fx.smoke(g.position.clone(), 1, 0.35);
+      if (g.position.y <= 0.16) {
+        o.crashed = true; o.dying = Math.max(o.dying, 0.6);
+        this.fx.explosion(g.position.x, g.position.z, small ? 0.6 : 1.2, 'fire', 0.3);
+        this.fx.debrisBurst(g.position.x, g.position.z, 0.6, small ? 4 : 9);
+        audio.play('boom', 0.5);
+      }
+      return;
+    }
+    if (o.rig.knees) for (const k of o.rig.knees) k.rotation.x = Math.min(1.3, d * 5);
+    if (o.rig.body && !o.flyH) { o.rig.body.userData.y0 ??= o.rig.body.position.y; o.rig.body.position.y = o.rig.body.userData.y0 * (1 - Math.min(0.35, d * 1.5)); }
+    const top = Math.min(1, Math.max(0, (d - 0.18) / 0.4));
+    g.rotation.x = top * top * 1.45;
+    if (o.rig.head && !small && d > 0.22) {
+      if (!o.headV) { o.headV = new THREE.Vector3((Math.random() - 0.5) * 2, 4.5, -1.5); this.fx.hitSparks(g.position.clone().setY(1.2), COL.spark, 10); }
+      const hd = o.rig.head;
+      o.headV.y -= 14 * dt;
+      hd.position.addScaledVector(o.headV, dt);
+      if (hd.position.y < -0.2) { hd.position.y = -0.2; o.headV.multiplyScalar(0.3); }
+      hd.rotation.x += dt * 9; hd.rotation.z += dt * 4;
+    }
+    if (d < end * 0.6 && Math.random() < dt * (small ? 6 : 14)) this.fx.hitSparks(g.position.clone().setY(0.4 + Math.random() * 0.6), Math.random() < 0.3 ? COL.cyan : COL.spark, 3);
+    if (!small && Math.random() < dt * 5) this.fx.smoke(g.position.clone().setY(0.5), 1, 0.3);
+    if (d > end * 0.65) { g.position.y -= dt * 0.7; g.scale.multiplyScalar(1 - dt * 0.9); }
+    if (d > end) { this.world.root.remove(g, o.hpBar); this.uObjs.delete(id); }
+  }
+
   renderBuildings(dt: number, t: number) {
     const tick = this.battle.tick;
     for (const [, o] of this.bObjs) {
       const b = o.b;
-      if (o.dead) continue;
+      if (o.dead) {
+        if (o.collapse >= 0) {
+          // the building sinks and tilts as it collapses into its rubble
+          o.collapse += dt;
+          const k = Math.min(1, o.collapse / 0.6);
+          o.g.position.y = -k * k * o.rig.height * 0.85;
+          o.g.rotation.z = k * 0.22 * (b.uid % 2 ? 1 : -1); o.g.rotation.x = k * 0.12;
+          o.g.scale.set(1 + k * 0.08, 1 - k * 0.35, 1 + k * 0.08);
+          if (Math.random() < dt * 20) this.fx.dust(new THREE.Vector3(tw(b.cx) + (Math.random() - 0.5) * b.size, 0, tw(b.cy) + (Math.random() - 0.5) * b.size), 0.25);
+          if (k >= 1) { this.world.root.remove(o.g); o.collapse = -1; }
+        }
+        continue;
+      }
       if (b.dead) { this.destroyVisual(o); continue; }
       animateRig(o.rig, t, dt);
       if (o.rig.turret && b.def) {
@@ -388,11 +481,31 @@ export class BattleView implements InputHandler {
       }
       if (b.hp < o.lastHp) {
         o.shakeT = 0.15;
+        if (this.world.time - o.squashT > 0.18) o.squashT = this.world.time;
         if (!o.hpBar) { o.hpBar = hpBar(Math.min(2.2, b.size * 0.6), BAR_DEF); this.world.root.add(o.hpBar); }
+        // looted buildings spill flecks of their resource as they take hits
+        if (o.lootRes && (this.data.kind === 'pvp' || this.data.kind === 'bot') && Math.random() < 0.6) this.fx.burst(new THREE.Vector3(tw(b.cx), o.rig.height * 0.8, tw(b.cy)), 3, LOOT_COL[o.lootRes], { speed: 2.5, size: 0.22, life: 0.7, up: 1.6, grav: 7 });
+        if (Math.random() < 0.35) this.fx.debrisBurst(tw(b.cx), tw(b.cy), b.size * 0.4, 1);
       }
       o.lastHp = b.hp;
       if (o.shakeT > 0) { o.shakeT -= dt; o.g.position.x = tw(b.cx) + (Math.random() - 0.5) * 0.08; o.g.position.z = tw(b.cy) + (Math.random() - 0.5) * 0.08; }
       else { o.g.position.x = tw(b.cx); o.g.position.z = tw(b.cy); }
+      const sk = (this.world.time - o.squashT) / 0.22;
+      if (sk >= 0 && sk < 1) { const q = Math.sin(sk * Math.PI) * 0.06 * (1 - sk); o.g.scale.set(1 + q * 0.6, 1 - q, 1 + q * 0.6); }
+      else if (o.g.scale.y !== 1) o.g.scale.setScalar(1);
+      // Royal Command: a spinning target marker over the marked defense
+      const marked = b.marked > tick;
+      if (marked && !o.mark) {
+        const mg = new THREE.Group();
+        const mat = new THREE.MeshBasicMaterial({ color: 0xc77dff, transparent: true, opacity: 0.85, depthWrite: false, blending: THREE.AdditiveBlending });
+        const ring = new THREE.Mesh(new THREE.TorusGeometry(0.55, 0.05, 6, 32), mat); ring.rotation.x = Math.PI / 2; mg.add(ring);
+        for (let i = 0; i < 4; i++) { const a = (i / 4) * Math.PI * 2; const tri = new THREE.Mesh(G.cone4, mat); tri.scale.set(0.16, 0.3, 0.16); tri.rotation.x = Math.PI; tri.position.set(Math.cos(a) * 0.55, 0.25, Math.sin(a) * 0.55); mg.add(tri); }
+        this.world.root.add(mg); o.mark = mg;
+      }
+      if (o.mark) {
+        o.mark.visible = marked;
+        if (marked) { o.mark.position.set(tw(b.cx), o.rig.height + 1.1 + Math.sin(t * 4) * 0.15, tw(b.cy)); o.mark.rotation.y += dt * 2.5; }
+      }
       if (o.hpBar) { setBar(o.hpBar, b.hp / b.maxHp); o.hpBar.position.set(tw(b.cx), o.rig.height + 0.5, tw(b.cy)); o.hpBar.quaternion.copy(this.world.camera.quaternion); }
       const frac = b.hp / b.maxHp;
       if (frac < 0.5 && Math.random() < dt * (frac < 0.25 ? 6 : 2)) this.fx.smoke(new THREE.Vector3(tw(b.cx), o.rig.height * 0.7, tw(b.cy)), 1, 0.5);
@@ -405,9 +518,13 @@ export class BattleView implements InputHandler {
   destroyVisual(o: BObj) {
     o.dead = true;
     const b = o.b;
-    this.world.root.remove(o.g);
     if (o.hpBar) this.world.root.remove(o.hpBar);
-    if (b.trap) return;
+    if (o.mark) { this.world.root.remove(o.mark); o.mark = undefined; }
+    if (b.trap) { this.world.root.remove(o.g); return; }
+    o.collapse = 0; o.g.scale.setScalar(1);
+    this.lastDestroy = { x: tw(b.cx), z: tw(b.cy) };
+    this.smokers.push({ x: tw(b.cx), z: tw(b.cy), until: this.world.time + 4 + b.size, size: b.size * 0.35 });
+    if (b.type === 'core') { this.world.punch(0.12); this.slowmo = Math.max(this.slowmo, 0.5); }
     const r = rubble(b.size, b.uid * 7919 + 1);
     r.position.set(tw(b.cx), 0, tw(b.cy));
     this.world.root.add(r);
@@ -465,10 +582,28 @@ export class BattleView implements InputHandler {
         }
         case 'ability': {
           const p = new THREE.Vector3(tw(e.x), 1, tw(e.y));
-          this.fx.burst(p, 50, COL.gold, { speed: 5, size: 0.35, life: 0.8, up: 1 });
-          this.fx.ring(p.x, p.z, 3, COL.gold, 0.6);
+          const enemy = this.battle.units.find(u => u.id === e.id)?.side === 1;
+          this.fx.burst(p, 50, enemy ? COL.red : COL.gold, { speed: 5, size: 0.35, life: 0.8, up: 1 });
+          this.fx.ring(p.x, p.z, 3, enemy ? COL.red : COL.gold, 0.6);
           audio.play('ability');
           this.floatText(p.x, 2.5, p.z, HEROES[e.hero]?.ability.name ?? 'Ability!', 'big');
+          this.abilityBanner(e.hero, enemy);
+          if (!enemy) { this.slowmo = 0.7; this.world.punch(0.1); }
+          this.world.shake(0.2);
+          break;
+        }
+        case 'wave': this.fx.wave(new THREE.Vector3(tw(e.sx), 0.3, tw(e.sy)), new THREE.Vector3(tw(e.tx), 0.3, tw(e.ty))); audio.play('boom'); break;
+        case 'mark': { const b = this.battle.bmap.get(e.uid); if (b) { this.fx.ring(tw(b.cx), tw(b.cy), b.size, COL.purple, 0.8, 0.3); this.floatText(tw(b.cx), 3, tw(b.cy), 'TARGET MARKED', 'big mark'); audio.play('zap'); } break; }
+        case 'bond': {
+          const a = this.uObjs.get(e.a), b = this.uObjs.get(e.b);
+          const mat = new THREE.LineBasicMaterial({ color: 0xffd23f, transparent: true, opacity: 0.8, blending: THREE.AdditiveBlending });
+          const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]), mat);
+          line.frustumCulled = false;
+          this.world.root.add(line);
+          this.bond = { line, a: e.a, b: e.b };
+          const p = b?.g.position ?? a?.g.position;
+          if (p) this.floatText(p.x, 3, p.z, '👑 ROYAL BOND', 'big');
+          audio.play('star');
           break;
         }
         case 'heal': { const o = this.uObjs.get(e.id); if (o) this.fx.burst(o.g.position.clone().setY(o.flyH + 0.8), 4, COL.green, { speed: 1, size: 0.25, life: 0.6, up: 2 }); break; }
@@ -479,11 +614,48 @@ export class BattleView implements InputHandler {
           const parts: string[] = [];
           if (e.loot.gold) parts.push(`+${fmt(e.loot.gold)}`);
           if (e.loot.plasma) parts.push(`+${fmt(e.loot.plasma)}`);
-          if (parts.length && (this.data.kind === 'pvp' || this.data.kind === 'bot')) { this.floatText(tw(e.x), 3, tw(e.y), parts.join('  '), 'loot'); audio.play('coin'); }
+          if (parts.length && (this.data.kind === 'pvp' || this.data.kind === 'bot')) {
+            this.floatText(tw(e.x), 3, tw(e.y), parts.join('  '), 'loot'); audio.play('coin');
+            const sp = this.world.project(tw(e.x), 2, tw(e.y));
+            if (sp.vis) for (const r of ['gold', 'plasma', 'dark'] as const) if (e.loot[r] > 0) {
+              const tgt = r === 'gold' ? this.els.lootG : r === 'plasma' ? this.els.lootP : this.els.lootD;
+              flyIcons(sp, tgt?.parentElement, () => resIcon(r), Math.min(8, 3 + Math.floor(Math.log10(e.loot[r] + 1))));
+            }
+          }
           break;
         }
       }
     }
+  }
+  /** A banner that sweeps across the top of the screen when a robot uses its ability. */
+  abilityBanner(hero: string, enemy: boolean) {
+    const d = HEROES[hero]; if (!d) return;
+    const el = h('div', { class: `ability-banner${enemy ? ' enemy' : ''}`, style: { '--c': enemy ? '#ff5a4a' : d.color } as any },
+      h('div', { class: 'who' }, `${enemy ? 'Enemy ' : ''}${d.name}`), h('div', { class: 'what' }, d.ability.name));
+    document.getElementById('ui')!.appendChild(el);
+    setTimeout(() => el.remove(), 1700);
+  }
+  /** A new star flies from the last destroyed building into the star bar. */
+  flyStar(prev: number, now: number) {
+    const sp = this.world.project(this.lastDestroy.x, 2, this.lastDestroy.z);
+    const from = sp.vis ? sp : { x: innerWidth / 2, y: innerHeight / 2 };
+    const holder = this.els.stars;
+    const shown = () => { holder.innerHTML = ''; holder.appendChild(stars(now)); bump(holder); if (now >= 3) confetti(70); };
+    holder.innerHTML = ''; holder.appendChild(stars(prev));
+    const slot = holder.querySelectorAll('.stars i')[now - 1] ?? holder;
+    flyIcons(from, slot, () => h('i', { class: 'fly-star' }, '★'), 1, shown);
+    this.floatText(this.lastDestroy.x, 3.5, this.lastDestroy.z, `★ ${now === 1 ? 'First star!' : now === 2 ? 'Second star!' : 'THREE STARS!'}`, 'big star');
+  }
+  /** Keeps the golden Royal Bond beam stretched between the king and queen. */
+  updateBond() {
+    if (!this.bond) return;
+    const a = this.uObjs.get(this.bond.a), b = this.uObjs.get(this.bond.b);
+    if (!a || !b || a.dying || b.dying) { this.world.root.remove(this.bond.line); this.bond = null; return; }
+    const pa = a.g.position.clone().setY(a.g.position.y + a.rig.height * a.g.scale.y * 0.7), pb = b.g.position.clone().setY(b.g.position.y + b.rig.height * b.g.scale.y * 0.7);
+    const pos = this.bond.line.geometry.getAttribute('position') as THREE.BufferAttribute;
+    pos.setXYZ(0, pa.x, pa.y, pa.z); pos.setXYZ(1, pb.x, pb.y, pb.z); pos.needsUpdate = true;
+    (this.bond.line.material as THREE.LineBasicMaterial).opacity = 0.5 + Math.sin(this.world.time * 6) * 0.3;
+    if (Math.random() < 0.3) this.fx.add.emit(pa.clone().lerp(pb, Math.random()), new THREE.Vector3(0, 0.3, 0), COL.gold, 0.25, 0.4);
   }
   floatText(x: number, y: number, z: number, text: string, cls: string) {
     const p = this.world.project(x, y, z);
@@ -517,6 +689,9 @@ export class BattleView implements InputHandler {
   showResult(r: BattleResult, res: any) {
     const win = r.stars > 0;
     audio.play(win ? 'win' : 'lose');
+    if (win) setTimeout(() => confetti(r.stars >= 3 ? 140 : 70), 300);
+    const counters: [HTMLElement, number][] = [];
+    const num = (v: number) => { const el = h('span', null, '0'); counters.push([el, v]); return el; };
     const d = this.data;
     const replayData: BattleStart = { kind: 'replay', setup: d.setup, defender: d.defender, events: this.battle.log, replayMeta: { attacker: store.state.name, defender: d.defender.name, stars: r.stars, pct: r.pct, id: res?.recordId } };
     const extra = res?.extra ?? {};
@@ -525,15 +700,16 @@ export class BattleView implements InputHandler {
       stars(r.stars),
       h('div', { class: 'big' }, `${r.pct}%`),
       (d.kind === 'pvp' || d.kind === 'bot') ? h('div', { class: 'loot' },
-        h('span', null, resIcon('gold', true), fmt(res?.loot.gold ?? r.loot.gold)), h('span', null, resIcon('plasma', true), fmt(res?.loot.plasma ?? r.loot.plasma)),
-        (res?.loot.dark ?? r.loot.dark) ? h('span', null, resIcon('dark', true), fmt(res?.loot.dark ?? r.loot.dark)) : null,
+        h('span', null, resIcon('gold', true), num(res?.loot.gold ?? r.loot.gold)), h('span', null, resIcon('plasma', true), num(res?.loot.plasma ?? r.loot.plasma)),
+        (res?.loot.dark ?? r.loot.dark) ? h('span', null, resIcon('dark', true), num(res?.loot.dark ?? r.loot.dark)) : null,
         h('span', null, `🏆 ${(res?.trophies ?? 0) >= 0 ? '+' : ''}${res?.trophies ?? 0}`)) : h('p', null, d.kind === 'practice' ? 'Practice battle: no loot or trophies at stake.' : 'Friendly battle: no loot or trophies at stake.'),
       (extra.frost || extra.credits) ? h('div', { class: 'loot', style: { fontSize: '15px' } }, extra.frost ? h('span', null, resIcon('frost'), `+${extra.frost} Frost Tokens`) : null, extra.credits ? h('span', null, resIcon('credits'), `+${fmt(extra.credits)} Citadel Credits`) : null, extra.treasury ? h('span', { class: 'muted' }, `(+${fmt(extra.treasury)} to alliance treasury)`) : null) : null,
       h('div', { class: 'row', style: { justifyContent: 'center', marginTop: '12px' } },
         btn('Watch replay', () => { this.replayStarted = true; m.close(); this.onReplay(replayData); }, 'blue'),
         res?.recordId ? btn('Share replay', () => { api.post('/chat', { channel: 'global', kind: 'replay', payload: { battleId: res.recordId } }).then(() => toast('Replay shared in Global chat', 'good')).catch(e => toast(e.message, 'error')); }, 'purple') : null,
         btn('Return home', () => { m.close(); this.leave(); }, 'green')));
-    const m = modal(d.defender.name, body, { onClose: () => { if (!this.replayStarted) this.leave(); } });
+    const m = modal(d.defender.name, body, { onClose: () => { if (!this.replayStarted) this.leave(); }, cls: win ? 'victory' : 'defeat' });
+    setTimeout(() => counters.forEach(([el, v], i) => setTimeout(() => countUp(el, 0, v, 1100), i * 150)), 700);
   }
   replayStarted = false;
 }

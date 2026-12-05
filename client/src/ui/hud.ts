@@ -3,7 +3,7 @@
 // side buttons, the bottom-left Battle button and bottom-right Build button,
 // plus the building selection panel and placement bars.
 // ============================================================================
-import { h, btn, fmt, fmtTime, resIcon, toast, bar } from './dom.ts';
+import { h, btn, fmt, fmtTime, resIcon, toast, bar, setNum } from './dom.ts';
 import { store } from '../net.ts';
 import { app } from '../app.ts';
 import { audio } from '../engine/audio.ts';
@@ -49,7 +49,7 @@ export class Hud {
     const resRow = (r: 'gold' | 'plasma' | 'dark' | 'gems') => {
       const val = h('div', { class: 'val' }, '0');
       const fill = h('div', { class: 'fill' }, h('div', { style: { background: RES[r].color, width: '0%' } }));
-      const row = h('div', { class: 'resbar', title: RES[r].name }, resIcon(r), val, r === 'gems' ? h('div', { class: 'plus', onclick: () => P.openShop(1) }, '+') : fill);
+      const row = h('div', { class: 'resbar', title: RES[r].name, 'data-res': r }, resIcon(r), val, r === 'gems' ? h('div', { class: 'plus', onclick: () => P.openShop(1) }, '+') : fill);
       this.els['v_' + r] = val; this.els['f_' + r] = fill.firstChild as HTMLElement; this.els['r_' + r] = row;
       return row;
     };
@@ -121,7 +121,7 @@ export class Hud {
     this.els.troph.append(`🏆 ${s.trophies} `, h('span', { style: { color: lg.color } }, lg.name));
     ((this.els.xpbar as HTMLElement).firstChild as HTMLElement).style.width = `${(xp.into / xp.need) * 100}%`;
     for (const r of ['gold', 'plasma', 'dark', 'gems'] as const) {
-      this.els['v_' + r].textContent = fmt(s.res[r]);
+      setNum(this.els['v_' + r], s.res[r], this.els['r_' + r]);
       if (r !== 'gems') { const c = cap(s, r); this.els['f_' + r].style.width = `${Math.min(100, (s.res[r] / Math.max(1, c)) * 100)}%`; (this.els['r_' + r] as HTMLElement).title = `${RES[r].name}: ${fmt(s.res[r])} / ${fmt(c)}`; }
     }
     this.els.r_dark.style.display = coreLevel(s) >= 7 || s.res.dark > 0 ? '' : 'none';

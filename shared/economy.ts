@@ -264,7 +264,7 @@ export function giveReward(s: PlayerState, r: Reward, now: number) {
     for (const k in free) s.res[k as ResKey] = (s.res[k as ResKey] || 0) + (free as any)[k];
   }
   if (r.items) for (const id in r.items) for (let i = 0; i < r.items[id]; i++) s.items.push({ id, at: now });
-  if (r.skin && !s.skins.includes(r.skin)) s.skins.push(r.skin);
+  for (const k of [r.skin, ...(r.skins ?? [])]) if (k && !s.skins.includes(k)) s.skins.push(k);
   if (r.equip) { if (s.equip[r.equip]) s.res.alloy += 500; else s.equip[r.equip] = 1; }
   if (r.deco) for (const id in r.deco) s.decos[id] = (s.decos[id] || 0) + r.deco[id];
   if (r.scenery && !s.sceneries.includes(r.scenery)) s.sceneries.push(r.scenery);
@@ -286,7 +286,7 @@ export function offerStatus(s: PlayerState, o: Offer, now: number): { listed: bo
   else if (left <= 0) why = periodOf(o) === 'day' ? 'Sold out until tomorrow' : periodOf(o) === 'week' ? 'Sold out until Tuesday' : periodOf(o) === 'month' ? 'Sold out until next month' : 'Already bought';
   else {
     const r = o.reward, onlyCosmetic = !r.res && !r.items && !r.deco && !r.equip;
-    if (onlyCosmetic && (!r.scenery || s.sceneries.includes(r.scenery)) && (!r.aura || s.auras.includes(r.aura)) && (!r.skin || s.skins.includes(r.skin))) why = 'Already owned';
+    if (onlyCosmetic && (!r.scenery || s.sceneries.includes(r.scenery)) && (!r.aura || s.auras.includes(r.aura)) && (!r.skin || s.skins.includes(r.skin)) && (r.skins ?? []).every(k => s.skins.includes(k))) why = 'Already owned';
     else if (!canPay(s, o.price)) why = 'Not enough ' + Object.keys(o.price).filter(k => (s.res[k as ResKey] ?? 0) < (o.price as any)[k]).map(k => RES[k as ResKey].name).join(' and ');
   }
   return { listed, ok: !why, why, left };
@@ -684,7 +684,17 @@ export function villageSnap(s: PlayerState): VillageSnap {
     b: s.b.filter(b => b.l >= 1 && BUILDINGS[b.t].cat !== 'deco').map(b => ({ u: b.u, t: b.t, l: b.l, x: b.x, y: b.y, ...(jobFor(s, 'b', b.u) && BUILDINGS[b.t].def ? { up: 1 } : {}) })),
     guardians: sentinel ? s.guardians.filter(g => !buildingAt(s, g.x, g.y)).slice(0, guardianSlots(sentinel.l)) : [],
     sentinel: sentinel?.l ?? 0, coreTroop: s.coreTroop, research: { ...s.research },
+    ...homeGuard(s),
   };
+}
+/** Robots with the home-guard trait (Sentinel Prime) also defend the base, next to the Mech Hangar. */
+function homeGuard(s: PlayerState): { homeHero?: VillageSnap['homeHero'] } {
+  const hangar = s.b.find(b => b.t === 'mechHangar' && b.l >= 1);
+  if (!hangar) return {};
+  const id = Object.keys(s.heroes).find(k => HEROES[k]?.homeGuard);
+  if (!id) return {};
+  const h = s.heroes[id];
+  return { homeHero: { id, l: h.l, eq: h.eq.filter(e => s.equip[e]).map(e => ({ id: e, l: s.equip[e] })), skin: h.skin, x: hangar.x + 2, y: Math.min(MAP - 1, hangar.y + 4.6) } };
 }
 export function armySnap(s: PlayerState): ArmySnap {
   const heroes = s.army.heroes.filter(h => s.heroes[h]).map(id => {

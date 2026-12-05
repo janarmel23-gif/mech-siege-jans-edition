@@ -69,7 +69,7 @@ function rewardEl(r: Reward) {
   const parts: any[] = [];
   if (r.res) parts.push(costEl(r.res as Cost));
   if (r.items) for (const k in r.items) parts.push(h('span', { class: 'pill' }, `${r.items[k]}× ${ITEMS[k]?.name ?? k}`));
-  if (r.skin) parts.push(h('span', { class: 'pill rarity-legendary' }, `Skin: ${SKINS[r.skin].name}`));
+  for (const k of [r.skin, ...(r.skins ?? [])]) if (k) parts.push(h('span', { class: 'pill rarity-legendary' }, `Skin: ${SKINS[k].name}`));
   if (r.equip) parts.push(h('span', { class: `pill rarity-${EQUIPMENT[r.equip].rarity}` }, EQUIPMENT[r.equip].name));
   return h('span', { class: 'row', style: { gap: '4px', justifyContent: 'center' } }, parts);
 }
@@ -269,7 +269,7 @@ export function openRobot(id: string) {
     const to = hs.l + 1;
     const out: any[] = [];
     out.push(h('div', { class: 'row' }, img(thumbnail('u', id, hs.l, hs.skin)),
-      h('div', { class: 'grow' }, h('div', { class: 'item title' }, `${d.role} · Level ${hs.l}/${capL}`), h('p', { class: 'muted' }, d.desc),
+      h('div', { class: 'grow' }, h('div', { class: 'item title' }, `${d.role} · Level ${hs.l}/${capL}`), h('p', { class: 'muted' }, d.desc), d.trait ? h('div', { class: 'trait' }, `✨ ${d.trait}`) : null,
         h('table', { class: 'stat-table' }, h('tr', null, h('td', null, 'Hitpoints'), h('td', null, fmt(heroHp(id, hs.l)))), h('tr', null, h('td', null, 'Damage / sec'), h('td', null, fmt(heroDps(id, hs.l)))),
           h('tr', null, h('td', null, `Ability: ${d.ability.name}`), h('td', null, d.ability.desc))))));
     if (job) out.push(h('div', { class: 'row' }, h('b', null, `Upgrading to ${job.to}`), jobRow('h', id)));

@@ -72,6 +72,7 @@ const C = (h: number | string) => new THREE.Color(h as any);
 const COL = {
   fire: C(0xff8a2a), fire2: C(0xffd060), smoke: C(0x4a4a4a), smokeL: C(0x9a948a), dust: C(0xb8a382), spark: C(0xffe08a),
   cyan: C(0x7ff6ff), purple: C(0xb68cff), green: C(0x7dff9a), pink: C(0xff7ae6), red: C(0xff4a3a), white: C(0xffffff), ice: C(0xcff6ff), blue: C(0x7fb8ff), gold: C(0xffd23f),
+  water: C(0x3fc8e8), foam: C(0xe8fbff), royal: C(0xc77dff), orange: C(0xffa040),
 };
 
 export class FX {
@@ -187,6 +188,14 @@ export class FX {
     const col = kind === 'cryo' ? COL.ice : kind === 'ion' ? COL.cyan : kind === 'bastion' ? COL.green : kind === 'aura' ? COL.cyan : kind === 'breach' ? COL.fire : COL.fire;
     const col2 = kind === 'cryo' ? COL.white : kind === 'ion' ? COL.white : COL.fire2;
     if (kind === 'aura') { this.ring(x, z, r, COL.cyan, 0.4, r * 0.6); return; }
+    if (kind === 'decree') {
+      this.ring(x, z, r, COL.gold, 0.7, 0.3); this.ring(x, z, r * 0.6, COL.white, 0.4, 0.2);
+      this.burst(p, 60, COL.gold, { speed: 5, size: 0.4, life: 0.9, up: 0.6 });
+      this.dust(p, r * 0.5); this.debrisBurst(x, z, 1.2, 10); this.world.shake(0.35); return;
+    }
+    if (kind === 'repair') { this.ring(x, z, r, COL.green, 0.8, 0.4); for (let i = 0; i < 24; i++) this.add.emit(v3(x + (Math.random() - 0.5) * 2, 0.2, z + (Math.random() - 0.5) * 2), v3(0, 2 + Math.random() * 2, 0), COL.green, 0.3, 0.9); this.burst(v3(x, 0.6, z), 20, COL.orange, { speed: 3, size: 0.15, life: 0.5, grav: 8 }); return; }
+    if (kind === 'fortress') { this.ring(x, z, r, COL.blue, 0.9, 0.3); this.ring(x, z, r * 0.5, COL.white, 0.5, 0.1); this.burst(p, 40, COL.blue, { speed: 3, size: 0.4, life: 0.8, up: 1.2 }); this.dust(p, 0.8); this.world.shake(0.25); return; }
+    if (kind === 'quake') { this.ring(x, z, r, COL.dust, 0.5, 0.2); this.dust(p, r * 0.6); this.debrisBurst(x, z, 1, 8); this.burst(p, 20, COL.gold, { speed: 4, size: 0.2, life: 0.4, grav: 8 }); this.world.shake(0.2); return; }
     if (kind === 'bastion') { this.ring(x, z, r, COL.green, 0.8, 0.5); this.burst(p, 40, COL.green, { speed: 4, size: 0.35, life: 0.8 }); return; }
     this.burst(p, Math.min(80, 18 + r * 14), col, { speed: 2.5 + r * 2, size: 0.45 + r * 0.15, life: 0.45, up: 0.8 });
     this.burst(p, Math.min(40, 8 + r * 6), col2, { speed: 1.5 + r, size: 0.7 + r * 0.25, life: 0.3, up: 0.6 });
@@ -244,6 +253,22 @@ export class FX {
       case 'arcMage': case 'zap': case 'spark': case 'teslaColossus': case 'sparkDrone':
         this.lightning(from, to, kind === 'arcMage' ? COL.purple : kind === 'spark' ? COL.gold : COL.cyan); onHit?.(); return;
       case 'hoverWraith': case 'wraithling': mesh = mk(G.sph, GLOW.purple, [0.22, 0.22, 0.22]); dur = d / 20; break;
+      case 'empressVela': case 'mirror': {
+        // a straight beam: the queen's scepter or a reflected shot from her mirror shards
+        const col = kind === 'mirror' ? COL.white : COL.royal;
+        const n = Math.ceil(d * 4);
+        for (let i = 0; i <= n; i++) this.add.emit(from.clone().lerp(to, i / n), v3(0, 0.15, 0), col, kind === 'mirror' ? 0.2 : 0.32, 0.22);
+        this.burst(to, 6, col, { speed: 2, size: 0.25, life: 0.3 }); this.muzzle(from, col, 3);
+        onHit?.(); return;
+      }
+      case 'forgeWarden': {
+        const dir = to.clone().sub(from);
+        for (let i = 0; i < 10; i++) this.add.emit(from.clone(), dir.clone().multiplyScalar(2 + Math.random()).add(v3((Math.random() - 0.5) * 0.6, (Math.random() - 0.5) * 0.6, (Math.random() - 0.5) * 0.6)), Math.random() < 0.6 ? COL.cyan : COL.white, 0.25, 0.3, { grow: 0.5, drag: 0.3 });
+        setTimeout(() => { this.hitSparks(to, COL.orange, 8); onHit?.(); }, 200); return;
+      }
+      case 'tidebreaker': mesh = mk(G.sph, GLOW.cyan, [0.3, 0.3, 0.3]); dur = d / 18; arc = 0.4; trail = COL.foam; break;
+      case 'sentinelPrime': mesh = mk(G.sphLo, PAL.dark, [0.3, 0.3, 0.3]); dur = d / 22; trail = COL.smokeL; this.muzzle(from, COL.fire2, 8); break;
+      case 'fieldTurret': mesh = mk(G.capsule, GLOW.orange, [0.07, 0.2, 0.07], [Math.PI / 2, 0, 0]); dur = d / 30; this.muzzle(from, COL.spark, 4); break;
       case 'aegisCore': mesh = mk(G.sph, GLOW.green, [0.22, 0.22, 0.22]); dur = d / 20; break;
       case 'infernoDrake': {
         const dir = to.clone().sub(from);
@@ -251,9 +276,28 @@ export class FX {
         setTimeout(() => onHit?.(), 250); return;
       }
       default: // melee hit
-        onHit?.(); this.hitSparks(to, kind === 'cryoWalker' ? COL.ice : kind === 'juggernaut' ? COL.purple : COL.spark, kind === 'juggernaut' || kind === 'titanBrawler' ? 14 : 6); return;
+        onHit?.(); this.hitSparks(to, kind === 'cryoWalker' ? COL.ice : kind === 'juggernaut' ? COL.purple : kind === 'ironSovereign' ? COL.gold : COL.spark, kind === 'juggernaut' || kind === 'titanBrawler' || kind === 'ironSovereign' ? 14 : 6);
+        if (kind === 'ironSovereign' || kind === 'titanBrawler' || kind === 'juggernaut') { this.dust(to.clone().setY(0), 0.25); this.world.shake(0.05); }
+        return;
     }
     this.projs.push({ mesh, from: from.clone(), to: to.clone(), t: 0, dur: Math.max(0.06, dur), arc, trail, onHit, kind });
+  }
+  /** Tidebreaker's Tidal Cannon: a wall of water racing along a line, throwing spray as it goes. */
+  wave(a: V, b: V) {
+    const d = a.distanceTo(b), n = Math.ceil(d * 2);
+    const side = v3(b.z - a.z, 0, a.x - b.x).normalize();
+    for (let i = 0; i <= n; i++) {
+      setTimeout(() => {
+        const p = a.clone().lerp(b, i / n);
+        for (let k = 0; k < 10; k++) {
+          const o = (Math.random() - 0.5) * 2.2;
+          this.norm.emit(p.clone().addScaledVector(side, o).setY(0.2), v3((Math.random() - 0.5) * 1.5, 3 + Math.random() * 3, (Math.random() - 0.5) * 1.5), Math.random() < 0.5 ? COL.water : COL.foam, 0.5 + Math.random() * 0.4, 0.8, { grav: 9, grow: 0.8, drag: 0.5 });
+        }
+        this.add.emit(p.clone().setY(0.6), v3(0, 0.5, 0), COL.cyan, 1.4, 0.35);
+        if (i % 3 === 0) this.ring(p.x, p.z, 1.4, COL.foam, 0.5, 0.3);
+      }, i * 28);
+    }
+    this.world.shake(0.3);
   }
   muzzle(p: V, color: THREE.Color, n = 6) { this.burst(p, n, color, { speed: 2, size: 0.3, life: 0.15, up: 0.3 }); }
   lance(a: V, b: V, color = COL.gold) {

@@ -22,11 +22,13 @@ export class Rng {
 }
 
 export interface SnapB { u: number; t: string; l: number; x: number; y: number; up?: number }
+export interface ArmyHero { id: string; l: number; eq: { id: string; l: number }[]; pet?: { id: string; l: number }; skin?: string }
 export interface VillageSnap {
   name?: string; core: number; b: SnapB[]; guardians: { t: string; x: number; y: number }[];
   sentinel: number; coreTroop: string; research: Record<string, number>;
+  /** A robot that guards this base (Sentinel Prime), standing at x,y. */
+  homeHero?: ArmyHero & { x: number; y: number };
 }
-export interface ArmyHero { id: string; l: number; eq: { id: string; l: number }[]; pet?: { id: string; l: number }; skin?: string }
 export interface ArmySnap {
   troops: Record<string, number>; spells: Record<string, number>; squads: Record<string, number>;
   heroes: ArmyHero[]; research: Record<string, number>; squadLevel: number;
@@ -40,6 +42,7 @@ export interface SB {
   hp: number; maxHp: number; dead: boolean; wall: boolean; trap: boolean; def: DefStats | null; dmg: number;
   cd: number; target: SU | null; frozen: number; up: boolean; burn: number; burnDps: number;
   aimX: number; aimY: number; lastShot: number; idx: number;
+  marked: number; slowed: number;
 }
 export interface Buff { k: 'dps' | 'speed' | 'dr'; v: number; until: number }
 export interface SU {
@@ -52,6 +55,7 @@ export interface SU {
   firstSplash: number; deathDmg: number; skin?: string; fx: number; fy: number; state: 'idle' | 'move' | 'attack';
   lastAtk: number; mDps: number; mSpd: number; mDr: number; wallWalk: boolean; lastWW: boolean; petKind?: string;
   eqSpecial: string[]; abilityPower: number; aggro: number;
+  expire: number; taunt: number; hits: number;
 }
 export interface Zone { id: string; x: number; y: number; r: number; until: number; power: number; kind: string; dps?: number }
 export type RenderEv =
@@ -65,7 +69,10 @@ export type RenderEv =
   | { e: 'lance'; sx: number; sy: number; tx: number; ty: number }
   | { e: 'coretroops'; x: number; y: number }
   | { e: 'deploy'; x: number; y: number }
-  | { e: 'loot'; x: number; y: number; loot: Loot };
+  | { e: 'loot'; x: number; y: number; loot: Loot }
+  | { e: 'wave'; sx: number; sy: number; tx: number; ty: number }
+  | { e: 'mark'; uid: number; until: number }
+  | { e: 'bond'; a: number; b: number };
 
 export interface BattleResult {
   stars: number; pct: number; loot: Loot; coreDestroyed: boolean;
@@ -75,6 +82,7 @@ export interface BattleResult {
 
 const N = MAP * MAP;
 const SQRT2 = 1.41421356;
+const ROYALS = ['ironSovereign', 'empressVela'];
 
 function rectDist(px: number, py: number, b: SB): number {
   const inset = b.size > 1 ? 0.15 : 0;
@@ -136,7 +144,7 @@ export class Battle {
         uid: sb.u, type: sb.t, level: sb.l, x: sb.x, y: sb.y, size: d.size, cx: sb.x + d.size / 2, cy: sb.y + d.size / 2,
         hp: bHp(sb.t, sb.l), maxHp: bHp(sb.t, sb.l), dead: false, wall: d.cat === 'wall', trap: d.cat === 'trap',
         def, dmg, cd: 0, target: null, frozen: 0, up: !!sb.up, burn: 0, burnDps: 0, aimX: 0, aimY: 1, lastShot: -99,
-        idx: this.buildings.length,
+        idx: this.buildings.length, marked: 0, slowed: 0,
       };
       this.buildings.push(b);
       this.bmap.set(b.uid, b);
@@ -165,6 +173,12 @@ export class Battle {
         });
       }
     }
+    // a home-guard robot (Sentinel Prime) defends next to the Mech Hangar
+    if (v.homeHero && HEROES[v.homeHero.id]) {
+      const hh = v.homeHero;
+      const g = this.spawnHero(hh, hh.x, hh.y, 1);
+      g.aggro = 9;
+    }
   }
 
   // ---------------------------------------------------------------- spawning
@@ -178,6 +192,7 @@ export class Battle {
       firstSplash: o.firstSplash ?? 0, deathDmg: o.deathDmg ?? 0, skin: o.skin, fx: 0, fy: 1, state: 'idle',
       lastAtk: -99, mDps: 1, mSpd: 1, mDr: 0, wallWalk: false, lastWW: false, petKind: o.petKind,
       eqSpecial: o.eqSpecial ?? [], abilityPower: o.abilityPower ?? 1, aggro: o.aggro ?? 7,
+      expire: o.expire ?? 0, taunt: 0, hits: 0,
     };
     this.units.push(u);
     return u;
@@ -201,11 +216,18 @@ export class Battle {
     if (x < 0 || y < 0 || x >= MAP || y >= MAP) return false;
     return this.noDeploy[Math.floor(y) * MAP + Math.floor(x)] === 0;
   }
+  /** Where a deploy of kind `k` may land. Amphibious robots may land on any open tile, even in the red zone. */
+  canDeploy(k: string, id: string | undefined, x: number, y: number): boolean {
+    if (this.canDeployAt(x, y)) return true;
+    if (k !== 'h' || !id || !HEROES[id]?.amphibious || x < 0 || y < 0 || x >= MAP || y >= MAP) return false;
+    const o = this.occ[Math.floor(y) * MAP + Math.floor(x)];
+    return o < 0 || this.buildings[o].dead;
+  }
   private apply(ev: InputEv): boolean {
     const a = this.setup.army;
     if (ev.k === 'e') { this.end(); this.log.push(ev); return true; }
     if (ev.k === 'a') {
-      const h = this.units.find(u => u.cls === 'hero' && u.type === ev.id && !u.dead && !u.abilityUsed);
+      const h = this.units.find(u => u.cls === 'hero' && u.side === 0 && u.type === ev.id && !u.dead && !u.abilityUsed);
       if (!h) return false;
       this.ability(h);
       this.log.push(ev);
@@ -221,7 +243,7 @@ export class Battle {
       this.log.push(ev);
       return true;
     }
-    if (!this.canDeployAt(x, y)) return false;
+    if (!this.canDeploy(ev.k, ev.id, x, y)) return false;
     if (ev.k === 'd') {
       if (!UNITS[ev.id!] || !(this.remaining.troops[ev.id!] > 0)) return false;
       this.remaining.troops[ev.id!]--;
@@ -264,7 +286,7 @@ export class Battle {
     return true;
   }
 
-  spawnHero(h: ArmyHero, x: number, y: number) {
+  spawnHero(h: ArmyHero, x: number, y: number, side: 0 | 1 = 0): SU {
     const d = HEROES[h.id];
     let hpM = 1, dpsM = 1, rangeM = 1, spdM = 1, abil = 1;
     const specials: string[] = [];
@@ -276,10 +298,19 @@ export class Battle {
       if (ed.special) specials.push(ed.special);
     }
     const u = this.spawn({
-      type: h.id, cls: 'hero', side: 0, level: h.l, x, y, hp: Math.round(heroHp(h.id, h.l) * hpM),
+      type: h.id, cls: side === 0 ? 'hero' : 'guardian', side, level: h.l, x, y, hp: Math.round(heroHp(h.id, h.l) * hpM),
       dps: heroDps(h.id, h.l) * dpsM, range: d.range * rangeM, speed: d.speed * spdM, rate: 1.2, flying: d.flying,
       pref: d.pref, splash: d.splash ?? 0, targets: 'both', skin: h.skin, eqSpecial: specials, abilityPower: abil,
     });
+    if (side === 1) return u;
+    // Royal Bond: the king and queen together both get +10% HP (and +10% damage while both stand)
+    if (ROYALS.includes(h.id)) {
+      const mate = this.units.find(o => !o.dead && o.side === 0 && o.cls === 'hero' && o !== u && ROYALS.includes(o.type));
+      if (mate) {
+        for (const r of [u, mate]) { const add = Math.round(r.maxHp * 0.1); r.maxHp += add; r.hp += add; }
+        this.events.push({ e: 'bond', a: mate.id, b: u.id });
+      }
+    }
     if (h.pet && PETS[h.pet.id]) {
       const pd = PETS[h.pet.id];
       const s = Math.pow(1.15, h.pet.l - 1);
@@ -289,6 +320,7 @@ export class Battle {
         targets: 'both', owner: u, petKind: pd.kind,
       });
     }
+    return u;
   }
 
   castSpell(id: string, x: number, y: number, level: number) {
@@ -310,11 +342,89 @@ export class Battle {
 
   ability(h: SU) {
     h.abilityUsed = true;
-    this.abilities++;
+    if (h.side === 0) this.abilities++;
     const P = h.abilityPower;
     const L = h.level;
     this.events.push({ e: 'ability', id: h.id, hero: h.type, x: h.x, y: h.y });
     switch (h.type) {
+      case 'forgeWarden': {
+        const rocket = h.eqSpecial.includes('rocketTurret');
+        const tx = Math.max(0.5, Math.min(MAP - 0.5, h.x + h.fx * 0.9)), ty = Math.max(0.5, Math.min(MAP - 0.5, h.y + h.fy * 0.9));
+        const s = Math.pow(1.05, L - 1);
+        this.spawn({
+          type: 'fieldTurret', cls: 'summon', side: 0, level: L, x: tx, y: ty, hp: Math.round(900 * s * P * (rocket ? 2 : 1)),
+          dps: 70 * s * P, range: 5, speed: 0, rate: 0.6, flying: false, pref: 'any', targets: 'both', splash: rocket ? 1.2 : 0,
+          expire: this.tick + Math.round(150 * Math.min(1.6, P)),
+        });
+        for (const u of this.units) if (!u.dead && u.side === 0 && (u.cls === 'hero' || u.cls === 'pet') && dist(u.x, u.y, h.x, h.y) <= 5) u.hp = Math.min(u.maxHp, u.hp + u.maxHp * 0.25 * Math.min(2, P));
+        this.events.push({ e: 'boom', x: tx, y: ty, r: 5, k: 'repair' });
+        break;
+      }
+      case 'tidebreaker': {
+        const len = 8, half = 1, riptide = h.eqSpecial.includes('riptide');
+        const fx = h.fx, fy = h.fy, dmg = 380 * Math.pow(1.06, L - 1) * P;
+        for (const b of this.buildings) {
+          if (b.dead || b.trap) continue;
+          const rx = b.cx - h.x, ry = b.cy - h.y;
+          const along = rx * fx + ry * fy;
+          if (along < -0.5 || along > len) continue;
+          const side = rx * fy - ry * fx;
+          if ((side < 0 ? -side : side) > half + b.size / 2) continue;
+          this.hitB(b, b.wall ? dmg * 3 : dmg);
+          if (riptide && b.def && !b.dead) b.frozen = Math.max(b.frozen, this.tick + 15);
+        }
+        for (const u of this.units) {
+          if (u.dead || u.side !== 1 || u.flying) continue;
+          const rx = u.x - h.x, ry = u.y - h.y, along = rx * fx + ry * fy, side = rx * fy - ry * fx;
+          if (along >= -0.5 && along <= len && (side < 0 ? -side : side) <= half + 0.3) this.hitU(u, dmg * 0.5);
+        }
+        this.events.push({ e: 'wave', sx: h.x, sy: h.y, tx: h.x + fx * len, ty: h.y + fy * len });
+        break;
+      }
+      case 'ironSovereign': {
+        h.hp = Math.min(h.maxHp, h.hp + h.maxHp * 0.2 * Math.min(2, P));
+        for (const b of this.buildings) if (!b.dead && b.def && !b.trap && rectDist(h.x, h.y, b) <= 4) b.frozen = Math.max(b.frozen, this.tick + 20);
+        const until = this.tick + 80;
+        for (const u of this.units) if (!u.dead && u.side === 0 && dist(u.x, u.y, h.x, h.y) <= 6) u.buffs.push({ k: 'dps', v: 1.25, until });
+        const s = Math.pow(1.04, L - 1);
+        const offs = [[-0.8, -0.6], [0.8, -0.6], [-0.8, 0.6], [0.8, 0.6]];
+        for (const o of offs) {
+          this.spawn({
+            type: 'royalGuard', cls: 'summon', side: 0, level: L, x: h.x + o[0], y: h.y + o[1], hp: Math.round(UNITS.royalGuard.hp * s * Math.min(2, P)),
+            dps: UNITS.royalGuard.dps * s * P, range: UNITS.royalGuard.range, speed: UNITS.royalGuard.speed, rate: 1, pref: 'any', targets: 'ground',
+          });
+        }
+        this.events.push({ e: 'boom', x: h.x, y: h.y, r: 4, k: 'decree' });
+        break;
+      }
+      case 'empressVela': {
+        let mark: SB | null = null;
+        for (const b of this.buildings) {
+          if (b.dead || !b.def || b.trap || b.wall || rectDist(h.x, h.y, b) > 10) continue;
+          if (!mark || b.maxHp > mark.maxHp) mark = b;
+        }
+        if (!mark) { let bd = 1e9; for (const b of this.buildings) if (!b.dead && b.def && !b.trap) { const d = rectDist(h.x, h.y, b); if (d < bd) { bd = d; mark = b; } } }
+        if (!mark) break;
+        mark.marked = this.tick + Math.round(100 * Math.min(1.5, P));
+        for (const u of this.units) {
+          if (u.dead || u.side !== 0 || u.cls === 'pet' || u.pref === 'heal' || u.pref === 'none' || u.pref === 'wall' || u.speed <= 0) continue;
+          if (dist(u.x, u.y, mark.cx, mark.cy) > 14) continue;
+          u.tB = mark; u.path = null; u.tU = null; u.wallB = null;
+        }
+        this.events.push({ e: 'mark', uid: mark.uid, until: mark.marked });
+        break;
+      }
+      case 'sentinelPrime': {
+        const beacon = h.eqSpecial.includes('beacon');
+        const until = this.tick + 80 + (beacon ? 40 : 0);
+        h.buffs.push({ k: 'dr', v: 0.6, until }, { k: 'dps', v: 1.5, until });
+        if (h.side === 0) {
+          h.taunt = until;
+          if (beacon) for (const u of this.units) if (!u.dead && u.side === 0 && u !== h && dist(u.x, u.y, h.x, h.y) <= 4) u.buffs.push({ k: 'dr', v: 0.2, until });
+        }
+        this.events.push({ e: 'boom', x: h.x, y: h.y, r: 3, k: 'fortress' });
+        break;
+      }
       case 'titanBrawler': {
         h.hp = Math.min(h.maxHp, h.hp + h.maxHp * 0.3 * P);
         h.buffs.push({ k: 'dps', v: 1.6, until: this.tick + 60 }, { k: 'speed', v: 1.3, until: this.tick + 60 });
@@ -380,6 +490,7 @@ export class Battle {
   // ---------------------------------------------------------------- damage
   hitB(b: SB, dmg: number) {
     if (b.dead || dmg <= 0) return;
+    if (b.marked > this.tick) dmg *= 1.4;
     b.hp -= dmg;
     if (b.hp <= 0) this.destroyB(b);
   }
@@ -437,6 +548,7 @@ export class Battle {
     };
     const any = (b: SB) => !b.wall;
     let t: SB | null = null;
+    if (u.pref !== 'wall' && u.speed > 0) for (const b of this.buildings) if (!b.dead && b.marked > this.tick && dist(u.x, u.y, b.cx, b.cy) <= 14) return b;
     if (u.pref === 'defense') t = pick(b => !!b.def && !b.wall);
     else if (u.pref === 'resource') t = pick(b => !!(BUILDINGS[b.type].prod || BUILDINGS[b.type].store) || b.type === 'core');
     else if (u.pref === 'wall') t = pick(b => b.wall);
@@ -542,9 +654,11 @@ export class Battle {
     for (let i = 0; i < this.units.length; i++) {
       const u = this.units[i];
       if (u.dead) continue;
+      if (u.expire && this.tick >= u.expire) { this.killU(u); continue; }
       if (u.frozen > this.tick) { u.state = 'idle'; continue; }
       if (u.cd > 0) u.cd--;
-      if (u.side === 1) this.defUnit(u);
+      if (u.type === 'fieldTurret') this.turretUnit(u);
+      else if (u.side === 1) this.defUnit(u);
       else if (u.cls === 'pet' && u.owner && !u.owner.dead) this.petUnit(u);
       else if (u.pref === 'heal') this.healer(u);
       else if (u.pref !== 'none') this.atkUnit(u);
@@ -579,6 +693,9 @@ export class Battle {
           for (const p of this.units) if (!p.dead && p.owner === u && p.petKind === 'shield') { r += 0.25; break; }
         }
         if (u.eqSpecial.includes('jets')) s *= 1.1;
+        if (u.cls === 'hero' && ROYALS.includes(u.type)) {
+          for (const o of this.units) if (o !== u && !o.dead && o.side === 0 && o.cls === 'hero' && ROYALS.includes(o.type)) { d *= 1.1; break; }
+        }
       }
       u.mDps = d; u.mSpd = s; u.mDr = r; u.wallWalk = ww;
       if (ww !== u.lastWW) { u.lastWW = ww; u.path = null; u.wallB = null; }
@@ -648,6 +765,15 @@ export class Battle {
     if (u.firstSplash) { splash = Math.max(splash, u.firstSplash); u.firstSplash = 0; }
     u.firstHit = 1;
     if (u.eqSpecial.includes('railgun')) { u.railCount++; if (u.railCount % 5 === 0) dmg *= 5; }
+    if (u.eqSpecial.includes('gravity') && b.def) b.slowed = this.tick + 20;
+    if (u.eqSpecial.includes('quake')) {
+      u.hits++;
+      if (u.hits % 4 === 0) {
+        for (const o of this.buildings) if (!o.dead && !o.trap && o !== b && rectDist(b.cx, b.cy, o) <= 2) this.hitB(o, dmg);
+        for (const o of this.units) if (!o.dead && o.side !== u.side && !o.flying && dist(o.x, o.y, b.cx, b.cy) <= 2) this.hitU(o, dmg);
+        this.events.push({ e: 'boom', x: b.cx, y: b.cy, r: 2, k: 'quake' });
+      }
+    }
     if (u.type === 'breacher') {
       for (const w of this.buildings) if (!w.dead && !w.trap && rectDist(u.x, u.y, w) <= 1.5) this.hitB(w, w.wall ? u.deathDmg * 40 : u.deathDmg);
       this.events.push({ e: 'boom', x: u.x, y: u.y, r: 1.5, k: 'breach' });
@@ -727,6 +853,24 @@ export class Battle {
     if (this.moveToward(u, tx, ty, 0)) u.pi++;
   }
 
+  /** A stationary turret: shoots the nearest enemy robot in range, otherwise the nearest building in range. */
+  turretUnit(u: SU) {
+    let best: SU | null = null, bd = u.range + 0.3;
+    for (const o of this.units) {
+      if (o.dead || o.side === u.side || !this.canHitUnit(u, o)) continue;
+      const d = dist(u.x, u.y, o.x, o.y);
+      if (d < bd) { bd = d; best = o; }
+    }
+    if (best) { this.attackU(u, best); return; }
+    let tb: SB | null = null, tbd = u.range + 0.05;
+    for (const b of this.buildings) {
+      if (b.dead || b.trap || b.wall) continue;
+      const d = rectDist(u.x, u.y, b) - (b.marked > this.tick ? 99 : 0);
+      if (d < tbd) { tbd = d; tb = b; }
+    }
+    if (tb) this.attackB(u, tb); else u.state = 'idle';
+  }
+
   healer(u: SU) {
     let best: SU | null = null, score = 1e9;
     for (const o of this.units) {
@@ -763,6 +907,7 @@ export class Battle {
   }
 
   defUnit(u: SU) {
+    if (u.type === 'sentinelPrime' && !u.abilityUsed && u.hp < u.maxHp * 0.5) this.ability(u);
     if (u.tU && (u.tU.dead || !this.canHitUnit(u, u.tU) || dist(u.homeX, u.homeY, u.tU.x, u.tU.y) > u.aggro + 3)) u.tU = null;
     if (!u.tU) {
       let best: SU | null = null, bd = 1e9;
@@ -793,6 +938,9 @@ export class Battle {
         const d = rectDist(u.x, u.y, b);
         return d <= df.range && (!df.min || d >= df.min);
       };
+      if (!b.target || b.target.taunt <= t) {
+        for (const u of this.units) if (!u.dead && u.taunt > t && ok(u)) { b.target = u; break; }
+      }
       if (!b.target || b.target.dead || !ok(b.target)) {
         b.target = null;
         let bd = 1e9;
@@ -804,7 +952,7 @@ export class Battle {
       }
       const tg = b.target;
       if (!tg) continue;
-      b.cd = Math.max(1, Math.round(df.rate * TPS));
+      b.cd = Math.max(1, Math.round(df.rate * TPS * (b.slowed > t ? 1.35 : 1)));
       b.lastShot = t;
       const dx = tg.x - b.cx, dy = tg.y - b.cy, dd = Math.sqrt(dx * dx + dy * dy) || 1;
       b.aimX = dx / dd; b.aimY = dy / dd;
@@ -815,6 +963,10 @@ export class Battle {
         for (const u of this.units) if (!u.dead && u.side === 0 && this.canHitUnit(df, u) && dist(u.x, u.y, tg.x, tg.y) <= df.splash) this.hitU(u, dmg);
         this.events.push({ e: 'boom', x: tg.x, y: tg.y, r: df.splash, k: df.kind });
       } else this.hitU(tg, dmg);
+      if (tg.eqSpecial.includes('mirror') && tg.invuln <= t && !b.dead) {
+        this.hitB(b, dmg * 0.3);
+        this.events.push({ e: 'shot', k: 'mirror', sx: tg.x, sy: tg.y, tx: b.cx, ty: b.cy, air: false, src: tg.id, srcU: true, tgt: b.uid });
+      }
       if (df.special === 'rockets') {
         const near = this.units.filter(u => !u.dead && u.side === 0 && dist(u.x, u.y, tg.x, tg.y) <= 4);
         for (let i = 0; i < 3 && near.length; i++) {

@@ -779,6 +779,9 @@ float gnz(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
   }
   focus(x: number, z: number, dist?: number) { this.cam.tx = x; this.cam.tz = z; if (dist) this.cam.tdist = dist; }
   shake(a: number) { this.shakeAmt = Math.min(1.2, this.shakeAmt + a); }
+  /** A short zoom-in punch for big moments (hero abilities, the Command Core falling). */
+  zoomKick = 0;
+  punch(a: number) { this.zoomKick = Math.min(0.22, this.zoomKick + a); }
 
   updateCamera(dt: number) {
     const c = this.cam;
@@ -801,7 +804,9 @@ float gnz(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
     c.x += (c.tx - c.x) * ks; c.z += (c.tz - c.z) * ks;
     c.dist += (c.tdist - c.dist) * k; c.yaw += (c.tyaw - c.yaw) * k;
     const pitch = c.pitch + (c.dist - 40) * 0.0035;
-    const h = Math.sin(pitch) * c.dist, r = Math.cos(pitch) * c.dist;
+    this.zoomKick *= Math.pow(0.12, dt);
+    const dist = c.dist * (1 - this.zoomKick);
+    const h = Math.sin(pitch) * dist, r = Math.cos(pitch) * dist;
     let sx = 0, sy = 0;
     if (this.shakeAmt > 0.001) { sx = (Math.random() - 0.5) * this.shakeAmt * 0.6; sy = (Math.random() - 0.5) * this.shakeAmt * 0.6; this.shakeAmt *= Math.pow(0.02, dt); }
     this.camera.position.set(c.x + Math.sin(c.yaw) * r + sx, h + sy, c.z + Math.cos(c.yaw) * r);

@@ -319,6 +319,8 @@ export const UNITS: Record<string, UnitDef> = {
   teslaColossus: { id: 'teslaColossus', name: 'Tesla Colossus', desc: 'Towering walker with an electric aura that damages every building nearby.', housing: 32, unlock: 13, flying: false, pref: 'any', hp: 7000, dps: 180, range: 3, speed: 1.6, rate: 1.8, targets: 'ground', max: 10, cost: { plasma: 40000 }, scale: 1.5, special: 'aura', trainable: true },
   wraithling: { id: 'wraithling', name: 'Wraithling', desc: 'Summoned mini drone.', housing: 0, unlock: 99, flying: true, pref: 'any', hp: 60, dps: 30, range: 2, speed: 3, rate: 1, targets: 'both', max: 1, cost: {}, scale: 0.4 },
   decoy: { id: 'decoy', name: 'Hologram Decoy', desc: 'Distracts defenses.', housing: 0, unlock: 99, flying: false, pref: 'none', hp: 1500, dps: 0, range: 0, speed: 0, rate: 1, targets: 'ground', max: 1, cost: {}, scale: 0.8 },
+  royalGuard: { id: 'royalGuard', name: 'Royal Guard', desc: 'Summoned by the Iron Sovereign: a shielded halberd bot.', housing: 0, unlock: 99, flying: false, pref: 'any', hp: 420, dps: 48, range: 0.9, speed: 2, rate: 1, targets: 'ground', max: 1, cost: {}, scale: 0.62 },
+  fieldTurret: { id: 'fieldTurret', name: 'Field Turret', desc: 'Built on the battlefield by the Forge Warden.', housing: 0, unlock: 99, flying: false, pref: 'any', hp: 900, dps: 70, range: 5, speed: 0, rate: 0.6, targets: 'both', max: 1, cost: {}, scale: 0.8 },
 };
 export const TROOP_IDS = Object.keys(UNITS).filter(k => UNITS[k].trainable);
 
@@ -351,6 +353,14 @@ export function spellPower(id: string, l: number) { return Math.pow(1.15, Math.m
 export interface HeroDef {
   id: string; name: string; role: string; desc: string; unlock: number; hp: number; dps: number; range: number;
   speed: number; flying: boolean; pref: Pref; splash?: number; res: ResKey; ability: { name: string; desc: string }; color: string;
+  /** Levels gained per Command Core level after unlock (default 5). Late robots level faster so they can reach a useful level. */
+  perCore?: number;
+  /** A special rule shown on the robot card. */
+  trait?: string;
+  /** Can be deployed inside the red zone, on any open tile. */
+  amphibious?: boolean;
+  /** Also guards your base from raiders, standing next to the Mech Hangar. */
+  homeGuard?: boolean;
 }
 export const HEROES: Record<string, HeroDef> = {
   titanBrawler: { id: 'titanBrawler', name: 'Titan Brawler', role: 'Melee tank', desc: 'A walking fortress with hydraulic fists.', unlock: 4, hp: 1600, dps: 110, range: 1, speed: 1.6, flying: false, pref: 'any', res: 'plasma', color: '#e0a030', ability: { name: 'Iron Surge', desc: 'Repairs itself, overclocks its fists and calls in Scrappers.' } },
@@ -359,15 +369,21 @@ export const HEROES: Record<string, HeroDef> = {
   aegisCore: { id: 'aegisCore', name: 'Aegis Core', role: 'Support', desc: 'Projects a damage-boosting aura over nearby troops.', unlock: 10, hp: 1800, dps: 80, range: 6, speed: 1.6, flying: false, pref: 'any', res: 'plasma', color: '#5cffb0', ability: { name: 'Bastion Field', desc: 'Makes nearby troops invulnerable for a short time.' } },
   lancerPrime: { id: 'lancerPrime', name: 'Lancer Prime', role: 'Defense hunter', desc: 'Jet-powered lancer that goes straight for defenses.', unlock: 12, hp: 2200, dps: 160, range: 3, speed: 1.9, flying: false, pref: 'defense', res: 'dark', color: '#ff6040', ability: { name: 'Seeking Lance', desc: 'Fires a lance that pierces up to 4 defenses.' } },
   infernoDrake: { id: 'infernoDrake', name: 'Inferno Drake', role: 'Flying flamethrower', desc: 'A dragon-shaped war machine that breathes fire.', unlock: 14, hp: 3000, dps: 180, range: 3, speed: 1.8, flying: true, pref: 'any', splash: 1.5, res: 'dark', color: '#ff3a2a', ability: { name: 'Firestorm', desc: 'Sets everything in a wide area on fire.' } },
+  forgeWarden: { id: 'forgeWarden', name: 'Forge Warden', role: 'Battlefield engineer', desc: 'A heavy engineering mech with a welding torch and a crane arm. Builds turrets in the middle of the fight.', unlock: 11, hp: 1900, dps: 95, range: 3, speed: 1.7, flying: false, pref: 'any', res: 'plasma', color: '#ffb347', ability: { name: 'Field Turret', desc: 'Builds an auto-turret that fires for 15 seconds, and repairs nearby robots by 25%.' } },
+  tidebreaker: { id: 'tidebreaker', name: 'Tidebreaker', role: 'Amphibious siege', desc: 'A sea-going walker with a wave cannon. Wades ashore anywhere on the island.', unlock: 13, hp: 2600, dps: 150, range: 2.5, speed: 1.8, flying: false, pref: 'any', splash: 0.8, res: 'dark', color: '#2fb6c8', trait: 'Amphibious: can be deployed inside the red zone on any open tile.', amphibious: true, ability: { name: 'Tidal Cannon', desc: 'Fires a wall of water in a long line that smashes every building and wall in its path.' } },
+  ironSovereign: { id: 'ironSovereign', name: 'Iron Sovereign', role: 'Royal commander', desc: 'The robot king: a towering mech with a crystal crown, a plated cape and a hydraulic war hammer.', unlock: 15, hp: 3600, dps: 170, range: 1, speed: 1.6, flying: false, pref: 'any', splash: 1, res: 'dark', color: '#d4a43a', perCore: 10, trait: 'Royal Bond: with Empress Vela in the same battle, both get +10% HP and +10% damage.', ability: { name: 'Royal Decree', desc: 'Slams the ground, stunning nearby defenses for 2 seconds, calls in 4 Royal Guards and gives nearby troops +25% damage for 8 seconds.' } },
+  empressVela: { id: 'empressVela', name: 'Empress Vela', role: 'Royal tactician', desc: 'The robot queen floats on a levitating throne, firing a beam from her scepter inside a halo of mirror shards.', unlock: 16, hp: 1700, dps: 200, range: 6, speed: 1.8, flying: true, pref: 'any', res: 'dark', color: '#c77dff', perCore: 12, trait: 'Royal Bond: with the Iron Sovereign in the same battle, both get +10% HP and +10% damage.', ability: { name: 'Royal Command', desc: 'Marks the strongest nearby defense. Every troop switches to it and deals +40% damage to it for 10 seconds.' } },
+  sentinelPrime: { id: 'sentinelPrime', name: 'Sentinel Prime', role: 'Home guardian', desc: 'A fortress on legs with a tower shield and a shoulder cannon. Defends your base even while you are away.', unlock: 17, hp: 4200, dps: 140, range: 4, speed: 1.5, flying: false, pref: 'any', res: 'dark', color: '#7c9cff', perCore: 15, homeGuard: true, trait: 'Home guard: also defends your base from raiders, starting next to the Mech Hangar.', ability: { name: 'Fortress Mode', desc: 'Plants its shield: takes 60% less damage, deals 50% more and pulls the fire of nearby defenses for 8 seconds.' } },
 };
 export const HERO_IDS = Object.keys(HEROES);
 export const HERO_MAX = 50;
-export function heroCap(id: string, core: number) { const h = HEROES[id]; return core < h.unlock ? 0 : Math.min(HERO_MAX, (core - h.unlock + 1) * 5); }
+export function heroCap(id: string, core: number) { const h = HEROES[id]; return core < h.unlock ? 0 : Math.min(HERO_MAX, (core - h.unlock + 1) * (h.perCore ?? 5)); }
+/** Earliest Command Core at which robot level `l` is possible. */
+export function heroLevelCore(id: string, l: number) { const h = HEROES[id]; return h.unlock + Math.ceil(l / (h.perCore ?? 5)) - 1; }
 export function heroHp(id: string, l: number) { return Math.round(HEROES[id].hp * Math.pow(1.05, l - 1)); }
 export function heroDps(id: string, l: number) { return HEROES[id].dps * Math.pow(1.05, l - 1); }
 export function heroCost(id: string, l: number): Cost {
-  // heroCap gives 5 levels per Command Core level after unlock
-  return fitCost({ [HEROES[id].res]: Math.round(5000 * Math.pow(1.17, l - 1)) }, HEROES[id].unlock + Math.ceil(l / 5) - 1);
+  return fitCost({ [HEROES[id].res]: Math.round(5000 * Math.pow(1.17, l - 1)) }, heroLevelCore(id, l));
 }
 export function heroTime(l: number) { return Math.round(30 * Math.pow(1.12, l - 1)); }
 
@@ -399,6 +415,22 @@ export const EQUIPMENT: Record<string, EquipDef> = {
   jumpJets: { id: 'jumpJets', name: 'Jump Jets', hero: 'lancerPrime', rarity: 'epic', desc: 'Moves faster across the battlefield.', eff: { speed: 0.012, hp: 0.01 }, special: 'jets', source: 'gems', price: 500 },
   napalmTanks: { id: 'napalmTanks', name: 'Napalm Tanks', hero: 'infernoDrake', rarity: 'common', desc: 'Hotter fire breath.', eff: { dps: 0.02 }, source: 'starter' },
   moltenCore: { id: 'moltenCore', name: 'Molten Core', hero: 'infernoDrake', rarity: 'legendary', desc: 'Firestorm is wider and burns hotter.', eff: { hp: 0.01, ability: 0.03 }, special: 'molten', source: 'season' },
+  weldingTorch: { id: 'weldingTorch', name: 'Welding Torch', hero: 'forgeWarden', rarity: 'common', desc: 'A hotter torch for more damage.', eff: { dps: 0.025 }, source: 'starter' },
+  repairArm: { id: 'repairArm', name: 'Repair Arm', hero: 'forgeWarden', rarity: 'common', desc: 'More HP, and the Field Turret repairs more.', eff: { hp: 0.015, ability: 0.03 }, source: 'starter' },
+  rocketTurret: { id: 'rocketTurret', name: 'Rocket Turret', hero: 'forgeWarden', rarity: 'epic', desc: 'The Field Turret fires splash rockets and has double HP.', eff: { ability: 0.02 }, special: 'rocketTurret', source: 'gems', price: 500 },
+  tideAnchor: { id: 'tideAnchor', name: 'Tide Anchor', hero: 'tidebreaker', rarity: 'common', desc: 'More HP and harder hits.', eff: { hp: 0.015, dps: 0.01 }, source: 'starter' },
+  pressureValve: { id: 'pressureValve', name: 'Pressure Valve', hero: 'tidebreaker', rarity: 'common', desc: 'A stronger Tidal Cannon.', eff: { dps: 0.01, ability: 0.03 }, source: 'starter' },
+  riptideCore: { id: 'riptideCore', name: 'Riptide Core', hero: 'tidebreaker', rarity: 'epic', desc: 'Tidal Cannon also freezes the defenses it hits for 1.5 seconds.', eff: { ability: 0.03 }, special: 'riptide', source: 'gems', price: 500 },
+  crownReactor: { id: 'crownReactor', name: 'Crown Reactor', hero: 'ironSovereign', rarity: 'common', desc: 'More HP and a stronger Royal Decree.', eff: { hp: 0.015, ability: 0.03 }, source: 'starter' },
+  sovereignMantle: { id: 'sovereignMantle', name: 'Sovereign Mantle', hero: 'ironSovereign', rarity: 'common', desc: 'Heavier hammer blows.', eff: { dps: 0.02, hp: 0.01 }, source: 'starter' },
+  earthshakerMaul: { id: 'earthshakerMaul', name: 'Earthshaker Maul', hero: 'ironSovereign', rarity: 'legendary', desc: 'Legendary hammer. Every 4th blow sends out a shockwave that hits everything around the target.', eff: { dps: 0.015, hp: 0.01 }, special: 'quake', source: 'gems', price: 1200 },
+  royalScepter: { id: 'royalScepter', name: 'Royal Scepter', hero: 'empressVela', rarity: 'common', desc: 'A stronger beam with longer reach.', eff: { dps: 0.02, range: 0.015 }, source: 'starter' },
+  throneShield: { id: 'throneShield', name: 'Throne Shield', hero: 'empressVela', rarity: 'common', desc: 'More HP and a longer Royal Command.', eff: { hp: 0.02, ability: 0.02 }, source: 'starter' },
+  mirrorAegis: { id: 'mirrorAegis', name: 'Mirror Aegis', hero: 'empressVela', rarity: 'epic', desc: 'Her mirror shards reflect 30% of the damage defenses deal to her back at them.', eff: { hp: 0.015 }, special: 'mirror', source: 'gems', price: 500 },
+  gravityScepter: { id: 'gravityScepter', name: 'Gravity Scepter', hero: 'empressVela', rarity: 'mythic', desc: 'Mythic. Her beam drags on defense machinery: anything she hits fires 35% slower for 2 seconds.', eff: { dps: 0.02 }, special: 'gravity', source: 'gems', price: 1500 },
+  bulwarkCore: { id: 'bulwarkCore', name: 'Bulwark Core', hero: 'sentinelPrime', rarity: 'common', desc: 'Much more HP.', eff: { hp: 0.025 }, source: 'starter' },
+  shoulderCannon: { id: 'shoulderCannon', name: 'Shoulder Cannon', hero: 'sentinelPrime', rarity: 'common', desc: 'More damage and range.', eff: { dps: 0.02, range: 0.015 }, source: 'starter' },
+  tauntBeacon: { id: 'tauntBeacon', name: 'Taunt Beacon', hero: 'sentinelPrime', rarity: 'epic', desc: 'Fortress Mode lasts 4 seconds longer and shields nearby troops: they take 20% less damage while it lasts.', eff: { hp: 0.01, ability: 0.02 }, special: 'beacon', source: 'gems', price: 500 },
 };
 export function eqCap(forgeLevel: number, rarity: Rarity) { return Math.min(RARITY[rarity].max, forgeLevel * 3); }
 export function eqCost(id: string, l: number): Cost {
@@ -416,6 +448,7 @@ export const PETS: Record<string, PetDef> = {
   medBot: { id: 'medBot', name: 'Med Bot', desc: 'Keeps repairing its robot.', unlock: 2, hp: 800, dps: 30, range: 3, flying: true, kind: 'heal' },
   shieldBot: { id: 'shieldBot', name: 'Shield Bot', desc: 'Its robot takes 25% less damage while it survives.', unlock: 4, hp: 1000, dps: 0, range: 2, flying: false, kind: 'shield' },
   scoutHound: { id: 'scoutHound', name: 'Scout Hound', desc: 'Robotic hound that bites its robot\'s targets.', unlock: 6, hp: 1200, dps: 90, range: 1, flying: false, kind: 'attack' },
+  crownFalcon: { id: 'crownFalcon', name: 'Crown Falcon', desc: 'A gilded robot falcon that dives at whatever its robot is attacking.', unlock: 8, hp: 900, dps: 115, range: 2, flying: true, kind: 'attack' },
 };
 export function petCap(bayLevel: number) { return bayLevel <= 0 ? 0 : Math.min(10, bayLevel + 2); }
 export function petCost(l: number): Cost { return fitCost({ dark: Math.round(15000 * Math.pow(1.25, l - 1)) }, reqCore('droneBay', Math.max(1, l - 2))); }
@@ -485,7 +518,7 @@ export function leagueOf(trophies: number) { let r = LEAGUES[0]; for (const l of
 export const APEX_INACTIVE_DAYS = 28;
 
 // ----------------------------------------------------------------- rewards, journey, season, events
-export interface Reward { res?: Cost; items?: Record<string, number>; skin?: string; equip?: string; deco?: Record<string, number>; scenery?: string; aura?: string; }
+export interface Reward { res?: Cost; items?: Record<string, number>; skin?: string; skins?: string[]; equip?: string; deco?: Record<string, number>; scenery?: string; aura?: string; }
 
 export const JOURNEY_UNLOCK = 7;
 export const JOURNEY_MILESTONES: { levels: number; reward: Reward }[] = [
@@ -530,6 +563,11 @@ export const SKINS: Record<string, { name: string; hero: string; primary: string
   tinselAegis: { name: 'Tinsel Aegis', hero: 'aegisCore', primary: '#ff3a4a', secondary: '#f0f0f0', glow: '#3fff7a', source: 'Season Pass tier 14' },
   polarLancer: { name: 'Polar Lancer', hero: 'lancerPrime', primary: '#f4f8ff', secondary: '#5f7fa0', glow: '#7fd8ff', source: 'Frostfall shop' },
   nightWraith: { name: 'Night Wraith', hero: 'hoverWraith', primary: '#1c1f3a', secondary: '#4a3a8a', glow: '#3fd0ff', source: 'Season Pass tier 20' },
+  obsidianSovereign: { name: 'Obsidian Sovereign', hero: 'ironSovereign', primary: '#2a2530', secondary: '#c9a34a', glow: '#ff5a3a', source: 'Shop: Royal Court Pack' },
+  moonlitEmpress: { name: 'Moonlit Empress', hero: 'empressVela', primary: '#e8ecff', secondary: '#3a4a8a', glow: '#9fd8ff', source: 'Shop: Royal Court Pack' },
+  brassWarden: { name: 'Brass Warden', hero: 'forgeWarden', primary: '#b8863a', secondary: '#4a3a2a', glow: '#ffd27a', source: 'Shop: Brass Warden skin' },
+  abyssTidebreaker: { name: 'Abyss Tidebreaker', hero: 'tidebreaker', primary: '#1a2a4a', secondary: '#0f6a6a', glow: '#3fffd8', source: 'Shop: Abyss Tidebreaker skin' },
+  glacierSentinel: { name: 'Glacier Sentinel', hero: 'sentinelPrime', primary: '#dff4ff', secondary: '#4a7aa0', glow: '#7fe8ff', source: 'Frostfall shop' },
 };
 
 export const SEASON_POINTS_PER_TIER = 100;
@@ -558,6 +596,7 @@ export const FROST_SHOP: { id: string; name: string; price: number; reward: Rewa
   { id: 'cryoCleaver', name: 'Cryo Cleaver (Legendary)', price: 600, reward: { equip: 'cryoCleaver' } },
   { id: 'auroraRanger', name: 'Aurora Ranger skin', price: 400, reward: { skin: 'auroraRanger' } },
   { id: 'polarLancer', name: 'Polar Lancer skin', price: 400, reward: { skin: 'polarLancer' } },
+  { id: 'glacierSentinel', name: 'Glacier Sentinel skin', price: 450, reward: { skin: 'glacierSentinel' } },
   { id: 'alloyPack', name: '1,000 Alloy', price: 150, reward: { res: { alloy: 1000 } } },
   { id: 'fluxPack', name: '30 Flux Crystals', price: 200, reward: { res: { flux: 30 } } },
   { id: 'starPack', name: '3 Starshards', price: 250, reward: { res: { starshard: 3 } } },

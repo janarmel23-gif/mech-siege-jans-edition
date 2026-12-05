@@ -255,7 +255,7 @@ const bakeCache = new Map<string, { geo: THREE.BufferGeometry; n: number }[]>();
 function rigRefs(rig: Rig): Set<THREE.Object3D> {
   const s = new Set<THREE.Object3D>();
   const add = (o?: THREE.Object3D | null) => { if (o) s.add(o); };
-  [rig.turret, rig.body, rig.head, rig.legL, rig.legR, rig.armL, rig.armR, rig.tool].forEach(add);
+  [rig.turret, rig.body, rig.head, rig.legL, rig.legR, rig.armL, rig.armR, rig.tool, rig.cape].forEach(add);
   for (const l of [rig.barrels, rig.pulse, rig.bob, rig.wings, rig.legs, rig.knees]) l?.forEach(add);
   rig.spin?.forEach(x => add(x.o));
   return s;
@@ -364,6 +364,10 @@ export interface Rig {
   pulse?: THREE.Object3D[]; bob?: THREE.Object3D[]; smoke?: THREE.Vector3[]; height: number;
   legL?: THREE.Object3D; legR?: THREE.Object3D; armL?: THREE.Object3D; armR?: THREE.Object3D; body?: THREE.Object3D;
   head?: THREE.Object3D; wings?: THREE.Object3D[]; flyH?: number; tool?: THREE.Object3D; legs?: THREE.Object3D[]; knees?: THREE.Object3D[];
+  /** A cape or cloth that sways behind the robot. */
+  cape?: THREE.Object3D;
+  /** Melee robots swing their arm in a big arc; ranged ones recoil. */
+  melee?: boolean;
 }
 export function tierOf(level: number, max: number) { return Math.max(0, Math.min(4, Math.floor(((level - 1) / Math.max(1, max - 1)) * 4.999))); }
 
@@ -1424,7 +1428,7 @@ export function unitModel(type: string, team: 0 | 1 = 0, skin?: string): { g: TH
       P(saw, G.cyl, PAL.chrome, [0, 0, 0], [0.38, 0.018, 0.38], [0, 0, Math.PI / 2]);
       for (let i = 0; i < 14; i++) { const a = (i / 14) * Math.PI * 2; P(saw, G.box, PAL.steel, [0, Math.sin(a) * 0.19, Math.cos(a) * 0.19], [0.016, 0.035, 0.03], [a, 0, 0], false); }
       P(saw, G.cyl, PAL.dark, [0, 0, 0], [0.09, 0.04, 0.09], [0, 0, Math.PI / 2]);
-      rig.tool = saw; rig.spin = [{ o: saw, axis: 'x', speed: 0 }];
+      rig.tool = saw; rig.spin = [{ o: saw, axis: 'x', speed: 0 }]; rig.melee = true;
       scale = 0.95; break;
     }
     case 'gunner': {
@@ -1535,7 +1539,7 @@ export function unitModel(type: string, team: 0 | 1 = 0, skin?: string): { g: TH
       P(blade, G.rbox, PAL.gunmetal, [0, 0, 0.1], [0.12, 0.16, 0.28]);
       P(blade, G.box, PAL.chrome, [0, -0.05, 0.62], [0.05, 0.2, 0.95]);
       P(blade, G.box, GLOW.purple, [0, -0.15, 0.62], [0.055, 0.025, 0.95], [0, 0, 0], false);
-      rig.tool = blade; scale = 1.15; break;
+      rig.tool = blade; rig.melee = true; scale = 1.15; break;
     }
     case 'cryoWalker': {
       rig = mech(root, { ...c, primary: M(0xdfeef6, { m: 0.3, r: 0.55 }), secondary: M(0x6f9fbf, { m: 0.6, r: 0.35 }), glow: GLOW.cyan }, { w: 0.95, h: 0.8, legH: 0.45, head: 'box', bulk: 1.3 });
@@ -1578,7 +1582,7 @@ export function unitModel(type: string, team: 0 | 1 = 0, skin?: string): { g: TH
         P(A, G.box, c.glow, [0, -0.66, 0.345], [0.36, 0.05, 0.01], [0, 0, 0], false);
       }
       for (const x of [-0.42, 0.42]) { P(rig.body!, G.cyl, PAL.brass, [x, 1.05, -0.45], [0.14, 0.6, 0.14]); P(rig.body!, G.cyl, PAL.black, [x, 1.36, -0.45], [0.1, 0.01, 0.1], [0, 0, 0], false); }
-      scale = 1.25; break;
+      rig.melee = true; scale = 1.25; break;
     }
     case 'voltRanger': {
       rig = mech(root, c, { w: 0.55, h: 0.6, legH: 0.55, head: 'dome' });
@@ -1649,6 +1653,178 @@ export function unitModel(type: string, team: 0 | 1 = 0, skin?: string): { g: TH
         rig.wings.push(w);
       }
       rig.height = 1.8; scale = 1.25; break;
+    }
+    // ------------------------------------------------ newer robot heroes
+    case 'ironSovereign': {
+      // the robot king: heavy royal mech with a crystal crown, plated cape and a war hammer
+      rig = mech(root, c, { w: 1.1, h: 0.95, legH: 0.6, head: 'helm', bulk: 1.45 });
+      const gold = skin ? c.secondary : PAL.gold;
+      const crown = grp(rig.head!, [0, 0.42, 0]);
+      P(crown, G.cyl, gold, [0, 0, 0], [0.5, 0.1, 0.5]);
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * Math.PI * 2;
+        P(crown, G.cone4, gold, [Math.sin(a) * 0.22, 0.13, Math.cos(a) * 0.22], [0.09, 0.22, 0.09]);
+        P(crown, G.oct, i % 2 ? c.glow : GLOW.red, [Math.sin(a) * 0.22, 0.27, Math.cos(a) * 0.22], [0.07, 0.1, 0.07], [0, 0, 0], false);
+      }
+      const jewel = P(crown, G.oct, c.glow, [0, 0.12, 0.25], [0.12, 0.16, 0.06], [0, 0, 0], false); rig.pulse = [jewel];
+      for (const x of [-0.66, 0.66]) {
+        const pd = grp(rig.body!, [x, 0.95, 0]); pd.rotation.z = x > 0 ? -0.25 : 0.25;
+        P(pd, G.rbox, c.secondary, [0, 0, 0], [0.46, 0.2, 0.66]);
+        P(pd, G.box, gold, [0, 0.1, 0], [0.48, 0.03, 0.68], [0, 0, 0], false);
+        P(pd, G.cone4, gold, [x > 0 ? 0.12 : -0.12, 0.18, 0], [0.08, 0.2, 0.08]);
+      }
+      P(rig.body!, G.torus, gold, [0, 0.66, 0.38], [0.36, 0.36, 1.4], [0, 0, 0], false);
+      P(rig.body!, G.oct, c.glow, [0, 0.66, 0.4], [0.16, 0.2, 0.08], [0, 0, 0], false);
+      // cape of overlapping armour plates hanging from the shoulders
+      const cape = grp(rig.body!, [0, 0.98, -0.5]); rig.cape = cape;
+      const capeM = skin ? c.primary : M(0x7a1f2a, { m: 0.35, r: 0.55, k: 'fabric' });
+      for (let r = 0; r < 4; r++) for (let k = -1; k <= 1; k++) P(cape, G.rbox, capeM, [k * 0.3, -0.18 - r * 0.24, -r * 0.03], [0.32, 0.26, 0.05]);
+      P(cape, G.box, gold, [0, -1.1, -0.1], [0.95, 0.04, 0.06], [0, 0, 0], false);
+      // war hammer
+      const hammer = grp(rig.armR!, [0, -0.78, 0.12]);
+      P(hammer, G.cyl8, PAL.gunmetal, [0, 0, 0.35], [0.07, 1.1, 0.07], [Math.PI / 2, 0, 0]);
+      P(hammer, G.rbox, PAL.iron, [0, 0, 0.95], [0.5, 0.32, 0.32]);
+      P(hammer, G.rbox, gold, [0, 0, 0.95], [0.54, 0.08, 0.36]);
+      for (const x of [-0.27, 0.27]) P(hammer, G.cyl, c.glow, [x, 0, 0.95], [0.18, 0.02, 0.18], [0, 0, Math.PI / 2], false);
+      rig.armR!.rotation.x = -0.35; rig.tool = hammer; rig.melee = true;
+      scale = 1.3; break;
+    }
+    case 'empressVela': {
+      // the robot queen on a levitating throne, a scepter in hand and a halo of mirror shards
+      const b = grp(root); rig.body = b; rig.flyH = 2.1;
+      const gold = skin ? c.secondary : PAL.gold;
+      P(b, G.cyl, PAL.gunmetal, [0, 0, 0], [1.1, 0.14, 1.1]);
+      P(b, G.torus, c.glow, [0, -0.02, 0], [1.14, 1.14, 1.2], [Math.PI / 2, 0, 0], false);
+      for (let i = 0; i < 4; i++) { const a = (i / 4) * Math.PI * 2 + Math.PI / 4; P(b, G.cone, c.glow, [Math.sin(a) * 0.38, -0.18, Math.cos(a) * 0.38], [0.12, 0.26, 0.12], [Math.PI, 0, 0], false); }
+      P(b, G.rbox, c.secondary, [0, 0.2, -0.05], [0.7, 0.18, 0.6]);
+      P(b, G.rbox, c.secondary, [0, 0.62, -0.36], [0.7, 0.84, 0.14]);
+      for (let i = -2; i <= 2; i++) P(b, G.cone4, gold, [i * 0.14, 1.12 + (2 - Math.abs(i)) * 0.08, -0.36], [0.07, 0.26 + (2 - Math.abs(i)) * 0.1, 0.05]);
+      P(b, G.oct, c.glow, [0, 0.92, -0.28], [0.12, 0.16, 0.05], [0, 0, 0], false);
+      // the queen
+      const robe = skin ? c.primary : M(0x5a2a8a, { m: 0.4, r: 0.45, k: 'fabric' });
+      P(b, G.cone, robe, [0, 0.52, 0.02], [0.5, 0.62, 0.42]);
+      P(b, G.rbox, c.primary, [0, 0.86, 0.02], [0.36, 0.3, 0.26]);
+      P(b, G.box, gold, [0, 0.86, 0.15], [0.2, 0.2, 0.01], [0, 0, Math.PI / 4], false);
+      const head = grp(b, [0, 1.08, 0.04]); rig.head = head;
+      P(head, G.sph, c.primary, [0, 0.08, 0], [0.24, 0.26, 0.24]);
+      P(head, G.rbox, PAL.tinted, [0, 0.08, 0.1], [0.18, 0.06, 0.06]);
+      P(head, G.box, c.glow, [0, 0.08, 0.13], [0.15, 0.025, 0.01], [0, 0, 0], false);
+      P(head, G.torus, gold, [0, 0.2, 0], [0.22, 0.22, 1.2], [Math.PI / 2, 0, 0], false);
+      for (let i = 0; i < 5; i++) { const a = (i / 5) * Math.PI * 2; P(head, G.cone4, gold, [Math.sin(a) * 0.1, 0.27, Math.cos(a) * 0.1], [0.035, 0.12, 0.035]); }
+      rig.armL = grp(b, [-0.24, 0.94, 0.06]); rig.armR = grp(b, [0.24, 0.94, 0.06]);
+      for (const A of [rig.armL, rig.armR]) { P(A, G.sph, PAL.gunmetal, [0, 0, 0], [0.11, 0.11, 0.11]); P(A, G.rbox, c.primary, [0, -0.14, 0.04], [0.08, 0.26, 0.09], [0.4, 0, 0]); }
+      const sc = grp(rig.armR, [0, -0.24, 0.12]);
+      P(sc, G.cyl8, gold, [0, 0.2, 0], [0.035, 0.7, 0.035]);
+      P(sc, G.torus, gold, [0, 0.58, 0], [0.16, 0.16, 1.4], [0, 0, 0], false);
+      const orb = P(sc, G.sph, c.glow, [0, 0.58, 0], [0.12, 0.12, 0.12], [0, 0, 0], false);
+      rig.tool = sc; rig.pulse = [orb];
+      // halo of mirror shards
+      const halo = grp(b, [0, 0.9, 0]);
+      for (let i = 0; i < 6; i++) { const a = (i / 6) * Math.PI * 2; P(halo, G.oct, PAL.chrome, [Math.sin(a) * 0.75, (i % 2) * 0.16, Math.cos(a) * 0.75], [0.12, 0.22, 0.04], [0, a, 0]); }
+      rig.spin = [{ o: halo, axis: 'y', speed: 1.2 }];
+      rig.height = 1.5; scale = 1.15; break;
+    }
+    case 'forgeWarden': {
+      // a heavy engineering mech: welding torch, a crane boom with a hook and tool crates on its back
+      rig = mech(root, c, { w: 0.9, h: 0.8, legH: 0.5, head: 'box', bulk: 1.3, pack: false });
+      P(rig.head!, G.hemi, PAL.hazard, [0, 0.36, 0], [0.62, 0.32, 0.6]);
+      P(rig.head!, G.box, PAL.hazard, [0, 0.36, 0.25], [0.66, 0.04, 0.22], [0, 0, 0], false);
+      hazardStripe(rig.body!, [0, 0.32, 0.36], 0.6);
+      crate(rig.body!, [-0.22, 0.38, -0.5], 0.4, 0, PAL.olive);
+      crate(rig.body!, [0.22, 0.38, -0.5], 0.36, 0.2, PAL.hazard);
+      const boom = grp(rig.body!, [0.2, 0.9, -0.42]); boom.rotation.x = -0.5;
+      pipe(boom, [0, 0, 0], [0, 0.9, 0.35], 0.04, PAL.hazard, true);
+      pipe(boom, [0, 0.9, 0.35], [0, 0.95, 0.75], 0.035, PAL.hazard, true);
+      pipe(boom, [0, 0.95, 0.75], [0, 0.55, 0.78], 0.008, PAL.cable);
+      P(boom, G.torus, PAL.steel, [0, 0.5, 0.78], [0.1, 0.1, 1.5], [0, Math.PI / 2, 0], false);
+      const torch = grp(rig.armR!, [0, -0.6, 0.12]);
+      P(torch, G.cyl, PAL.gunmetal, [0, 0, 0.12], [0.12, 0.3, 0.12], [Math.PI / 2, 0, 0]);
+      P(torch, G.cone, PAL.copper, [0, 0, 0.33], [0.08, 0.16, 0.08], [Math.PI / 2, 0, 0]);
+      const flame = P(torch, G.cone, GLOW.cyan, [0, 0, 0.47], [0.06, 0.14, 0.06], [Math.PI / 2, 0, 0], false);
+      pipe(torch, [0, 0.05, 0], [0, 0.3, -0.35], 0.018, PAL.cable);
+      rig.armR!.rotation.x = -1.1; rig.tool = torch; rig.pulse = [flame];
+      const claw = grp(rig.armL!, [0, -0.62, 0.05]);
+      for (const x of [-1, 1]) P(claw, G.rbox, PAL.gunmetal, [x * 0.07, -0.08, 0.06], [0.04, 0.2, 0.06], [0.3, 0, x * 0.25]);
+      scale = 1.15; break;
+    }
+    case 'tidebreaker': {
+      // a sea-going walker: diving-helmet head, water tanks on its back and a wave cannon arm
+      rig = mech(root, { ...c, glow: skin ? c.glow : GLOW.cyan }, { w: 0.85, h: 0.75, legH: 0.6, head: 'dome', bulk: 1.25, pack: false });
+      P(rig.head!, G.sph, PAL.glass, [0, 0.22, 0.02], [0.62, 0.56, 0.62], [0, 0, 0], false);
+      P(rig.head!, G.torus, PAL.brass, [0, 0.0, 0], [0.5, 0.5, 1.4], [Math.PI / 2, 0, 0], false);
+      for (const x of [-0.2, 0.2]) {
+        P(rig.body!, G.capsule, PAL.glass, [x, 0.6, -0.42], [0.2, 0.42, 0.2]);
+        P(rig.body!, G.capsule, GLOW.cyan, [x, 0.55, -0.42], [0.14, 0.28, 0.14], [0, 0, 0], false);
+        P(rig.body!, G.cyl, PAL.brass, [x, 0.98, -0.42], [0.16, 0.06, 0.16]);
+        pipe(rig.body!, [x, 1.0, -0.42], [x * 2.5, 0.8, -0.05], 0.02, PAL.cable);
+      }
+      for (const K of rig.knees!) for (const x of [-1, 1]) P(K, G.box, c.secondary, [x * 0.07, -0.27, 0.24], [0.06, 0.02, 0.24], [0, x * 0.3, 0]);
+      const cannon = grp(rig.armR!, [0, -0.55, 0.15]);
+      P(cannon, G.cyl, PAL.gunmetal, [0, 0, 0.25], [0.26, 0.6, 0.26], [Math.PI / 2, 0, 0]);
+      for (let i = 0; i < 3; i++) P(cannon, G.torus, GLOW.cyan, [0, 0, 0.1 + i * 0.16], [0.28, 0.28, 1.4], [0, 0, 0], false);
+      P(cannon, G.cyl, PAL.dark, [0, 0, 0.58], [0.3, 0.08, 0.3], [Math.PI / 2, 0, 0]);
+      const mouth = P(cannon, G.cyl, GLOW.cyan, [0, 0, 0.625], [0.2, 0.01, 0.2], [Math.PI / 2, 0, 0], false);
+      rig.armR!.rotation.x = -1.25; rig.tool = cannon; rig.pulse = [mouth];
+      scale = 1.2; break;
+    }
+    case 'sentinelPrime': {
+      // a fortress on legs: tower shield and a shoulder-mounted cannon
+      rig = mech(root, c, { w: 1.15, h: 1.0, legH: 0.6, head: 'helm', bulk: 1.5 });
+      for (const x of [-0.7, 0.7]) P(rig.body!, G.rbox, c.secondary, [x, 1.0, 0], [0.5, 0.28, 0.7], [0, 0, x > 0 ? -0.2 : 0.2]);
+      const sh = grp(rig.armL!, [-0.05, -0.55, 0.32]);
+      P(sh, G.rbox, c.secondary, [0, 0, 0], [0.75, 1.3, 0.1]);
+      P(sh, G.rbox, c.primary, [0, 0, 0.06], [0.55, 1.1, 0.04]);
+      P(sh, G.oct, c.glow, [0, 0.15, 0.09], [0.2, 0.28, 0.06], [0, 0, 0], false);
+      for (const y of [-0.45, 0.45]) P(sh, G.box, PAL.steel, [0, y, 0.085], [0.6, 0.04, 0.02], [0, 0, 0], false);
+      const can = grp(rig.body!, [0.42, 1.18, -0.1]); rig.tool = can;
+      P(can, G.rbox, PAL.gunmetal, [0, 0, 0], [0.3, 0.26, 0.5]);
+      P(can, G.cyl, PAL.dark, [0, 0.02, 0.5], [0.1, 0.65, 0.1], [Math.PI / 2, 0, 0]);
+      P(can, G.cyl8, PAL.gunmetal, [0, 0.02, 0.82], [0.15, 0.12, 0.15], [Math.PI / 2, 0, 0]);
+      P(can, G.box, c.glow, [0, 0.14, 0.1], [0.2, 0.02, 0.2], [0, 0, 0], false);
+      rig.barrels = [can];
+      scale = 1.3; break;
+    }
+    case 'royalGuard': {
+      // a summoned royal guard: gilded armour, halberd and a small shield
+      rig = mech(root, { ...c, primary: PAL.brass, secondary: PAL.dark }, { w: 0.5, h: 0.5, legH: 0.38, head: 'helm' });
+      const hb = grp(rig.armR!, [0, -0.4, 0.08]);
+      P(hb, G.cyl8, PAL.wood, [0, 0.25, 0], [0.04, 1.3, 0.04]);
+      P(hb, G.box, PAL.steel, [0.08, 0.82, 0], [0.18, 0.2, 0.02]);
+      P(hb, G.cone4, PAL.steel, [0, 0.98, 0], [0.05, 0.2, 0.05]);
+      const sh = grp(rig.armL!, [-0.03, -0.32, 0.12]);
+      P(sh, G.rbox, c.team, [0, 0, 0], [0.32, 0.4, 0.05]);
+      P(sh, G.box, PAL.gold, [0, 0, 0.03], [0.06, 0.3, 0.01], [0, 0, 0], false);
+      rig.tool = hb; rig.melee = true; break;
+    }
+    case 'fieldTurret': {
+      // an auto-turret on a tripod, built by the Forge Warden
+      const base = grp(root);
+      for (let i = 0; i < 3; i++) { const a = (i / 3) * Math.PI * 2; pipe(base, [0, 0.55, 0], [Math.sin(a) * 0.55, 0, Math.cos(a) * 0.55], 0.04, PAL.hazard, true); P(base, G.cyl8, PAL.dark, [Math.sin(a) * 0.55, 0.03, Math.cos(a) * 0.55], [0.14, 0.06, 0.14]); }
+      P(base, G.cyl8, PAL.gunmetal, [0, 0.58, 0], [0.26, 0.12, 0.26]);
+      const tur = grp(root, [0, 0.7, 0]); rig.turret = tur;
+      P(tur, G.rbox, PAL.hazard, [0, 0.1, -0.05], [0.42, 0.3, 0.5]);
+      P(tur, G.box, PAL.black, [0, 0.27, -0.05], [0.3, 0.03, 0.4], [0, 0, 0], false);
+      P(tur, G.rbox, PAL.tinted, [0, 0.18, 0.2], [0.24, 0.08, 0.04]);
+      P(tur, G.box, GLOW.cyan, [0, 0.18, 0.225], [0.18, 0.03, 0.01], [0, 0, 0], false);
+      rig.barrels = [];
+      for (const x of [-0.1, 0.1]) { const br = grp(tur, [x, 0.06, 0.25]); P(br, G.cyl, PAL.dark, [0, 0, 0.18], [0.07, 0.42, 0.07], [Math.PI / 2, 0, 0]); P(br, G.cyl8, PAL.gunmetal, [0, 0, 0.38], [0.1, 0.06, 0.1], [Math.PI / 2, 0, 0]); rig.barrels.push(br); }
+      rig.height = 1.2; scale = 1.1; break;
+    }
+    case 'crownFalcon': {
+      // a gilded robot falcon
+      const b = grp(root); rig.body = b; rig.flyH = 1.9;
+      P(b, G.capsule, PAL.gold, [0, 0, 0], [0.22, 0.3, 0.22], [Math.PI / 2, 0, 0]);
+      P(b, G.sph, PAL.gold, [0, 0.08, 0.28], [0.2, 0.2, 0.2]);
+      P(b, G.cone, PAL.dark, [0, 0.05, 0.42], [0.07, 0.14, 0.07], [Math.PI / 2 + 0.3, 0, 0]);
+      for (const x of [-1, 1]) P(b, G.sphLo, GLOW.red, [x * 0.07, 0.12, 0.36], [0.04, 0.04, 0.04], [0, 0, 0], false);
+      P(b, G.tri, PAL.brass, [0, 0, -0.25], [0.3, 1, 0.4], [0, Math.PI, 0], false).material = M(0xb8953f, { m: 0.85, r: 0.34, ds: true });
+      rig.wings = [];
+      for (const sd of [-1, 1]) {
+        const w = grp(b, [sd * 0.1, 0.06, 0]);
+        P(w, G.tri, PAL.gold, [0, 0, -0.2], [0.7 * sd, 1, 0.55], [0, 0, 0], false).material = M(0xe8b532, { m: 0.92, r: 0.26, ds: true });
+        rig.wings.push(w);
+      }
+      rig.height = 0.6; break;
     }
     // ------------------------------------------------ pets
     case 'sparkDrone': {
@@ -1725,6 +1901,25 @@ export function unitModel(type: string, team: 0 | 1 = 0, skin?: string): { g: TH
   root.scale.setScalar(scale);
   rig.height *= scale;
   bakeStatic(g, rig, `u|${type}|${team}|${skin ?? ''}`);
+  g.userData.rig = rig;
+  return { g, rig };
+}
+
+/** A Builder Bot that walks between its Builder Bay and the job site: hard hat, hazard paint and a hammer. */
+export function builderBot(): { g: THREE.Group; rig: Rig } {
+  const g = new THREE.Group();
+  const root = grp(g);
+  const c = { primary: PAL.hazard, secondary: PAL.iron, glow: GLOW.cyan, team: M(0x2f7fd8, { m: 0.35, r: 0.45 }) };
+  const rig = mech(root, c, { w: 0.42, h: 0.4, legH: 0.3, head: 'box', pack: false });
+  P(rig.head!, G.hemi, PAL.hazard, [0, 0.17, 0], [0.3, 0.16, 0.3]);
+  P(rig.head!, G.box, PAL.hazard, [0, 0.17, 0.12], [0.32, 0.02, 0.1], [0, 0, 0], false);
+  crate(rig.body!, [0, 0.22, -0.22], 0.22, 0, PAL.olive);
+  const hm = grp(rig.armR!, [0, -0.3, 0.06]);
+  P(hm, G.cyl8, PAL.wood, [0, 0, 0.12], [0.03, 0.3, 0.03], [Math.PI / 2, 0, 0]);
+  P(hm, G.rbox, PAL.steel, [0, 0, 0.28], [0.16, 0.08, 0.08]);
+  rig.tool = hm; rig.melee = true;
+  root.scale.setScalar(0.9); rig.height *= 0.9;
+  bakeStatic(g, rig, 'builderBot');
   g.userData.rig = rig;
   return { g, rig };
 }

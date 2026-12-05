@@ -4,7 +4,7 @@ import { Battle, runBattle } from '../shared/sim.ts';
 import type { InputEv } from '../shared/sim.ts';
 import { botVillage } from '../shared/botgen.ts';
 import { newPlayer, applyAction, armySnap, villageSnap, lootSnap, gemRushCost, collectable, tickState } from '../shared/economy.ts';
-import { BUILDINGS, UNITS, SPELLS, HEROES, TROOP_IDS, HERO_IDS, MAX_CORE, bCost, reqCore, researchCost, researchCore, heroCost, petCost, storageCapAt, SQUADS, squadSize, prodCap, ITEMS, SKINS } from '../shared/data.ts';
+import { BUILDINGS, UNITS, SPELLS, HEROES, TROOP_IDS, HERO_IDS, MAX_CORE, bCost, reqCore, researchCost, researchCore, heroCost, heroCap, heroLevelCore, petCost, storageCapAt, SQUADS, squadSize, prodCap, ITEMS, SKINS, EQUIPMENT } from '../shared/data.ts';
 import type { Cost } from '../shared/data.ts';
 import { autoLayout } from '../shared/layout.ts';
 import { OFFERS, SCENERIES, AURAS, dailyOffers } from '../shared/shop.ts';
@@ -60,7 +60,7 @@ const over: string[] = [];
 const fits = (what: string, c: Cost, core: number) => { for (const r of ['gold', 'plasma', 'dark'] as const) { const cap = storageCapAt(core, r); if (c[r] && cap > 0 && c[r]! > cap) over.push(`${what} ${r} ${c[r]} > ${cap} @core ${core}`); } };
 for (const id in BUILDINGS) for (let l = 1; l <= (id === 'core' ? MAX_CORE : BUILDINGS[id].max); l++) { const core = id === 'core' ? l - 1 : reqCore(id, l); if (core >= 1) fits(`${id} L${l}`, bCost(id, l), core); }
 for (const id of [...TROOP_IDS, ...Object.keys(SPELLS)]) for (let to = 2; to <= (UNITS[id] ?? SPELLS[id]).max; to++) fits(`research ${id} ${to}`, researchCost(id, to), researchCore(id, to));
-for (const id of HERO_IDS) for (let l = 2; l <= 50; l++) fits(`robot ${id} ${l}`, heroCost(id, l), Math.min(MAX_CORE, HEROES[id].unlock + Math.ceil(l / 5) - 1));
+for (const id of HERO_IDS) for (let l = 2; l <= heroCap(id, MAX_CORE); l++) fits(`robot ${id} ${l}`, heroCost(id, l), Math.min(MAX_CORE, heroLevelCore(id, l)));
 for (let l = 2; l <= 10; l++) fits(`pet ${l}`, petCost(l), reqCore('droneBay', Math.max(1, l - 2)));
 check('every cost fits in storage when unlocked', !over.length, over.slice(0, 5).join('; '));
 // gem rush: upgrades instantly with no builder, pays gems for time and missing resources
@@ -152,4 +152,46 @@ for (const id in SQUADS) {
   }
 }
 check(`all ${Object.keys(SQUADS).length} squads deploy correctly`, !sqBad.length, sqBad.join('; '));
+// the five newer robots: abilities, Royal Bond, amphibious landing and the home guard
+{
+  const errs: string[] = [];
+  const NEW = ['forgeWarden', 'tidebreaker', 'ironSovereign', 'empressVela', 'sentinelPrime'];
+  for (const id of NEW) {
+    if (!HEROES[id]) { errs.push(`${id} missing`); continue; }
+    if (heroCap(id, MAX_CORE) < 25) errs.push(`${id} can only reach level ${heroCap(id, MAX_CORE)}`);
+    if (Object.values(EQUIPMENT).filter(e => e.hero === id && e.source === 'starter').length < 2) errs.push(`${id} needs 2 starter equipment`);
+    if (!Object.values(SKINS).some(k => k.hero === id)) errs.push(`${id} has no skin`);
+  }
+  const bot = botVillage(17, 4242);
+  const eqAll = (id: string) => Object.values(EQUIPMENT).filter(e => e.hero === id).slice(-2).map(e => ({ id: e.id, l: 10 }));
+  const army = { troops: { scrapper: 20, gunner: 20, juggernaut: 2 }, spells: {}, squads: {}, research: { scrapper: 6, gunner: 6, juggernaut: 4 }, squadLevel: 1,
+    heroes: NEW.slice(0, 4).map(id => ({ id, l: 20, eq: eqAll(id), pet: id === 'ironSovereign' ? { id: 'crownFalcon', l: 3 } : undefined })) };
+  const setup = { seed: 7, village: bot.snap, army, loot: bot.loot };
+  const evs: InputEv[] = [];
+  let t = 0;
+  for (const id of Object.keys(army.troops)) for (let i = 0; i < (army.troops as any)[id]; i++) evs.push({ t: t++, k: 'd', id, x: 1 + (i % 4), y: 12 + (i % 26) });
+  for (const h of army.heroes) evs.push({ t: t++, k: 'h', id: h.id, x: 2, y: 24 });
+  for (const [i, id] of NEW.slice(0, 4).entries()) evs.push({ t: 150 + i * 20, k: 'a', id });
+  const a = runBattle(setup, evs);
+  const b = runBattle(setup, a.log);
+  if (JSON.stringify(a.result) !== JSON.stringify(b.result)) errs.push('new robot battle not deterministic');
+  if (a.result.abilities !== 4) errs.push(`expected 4 abilities, got ${a.result.abilities}`);
+  // Royal Bond
+  const rb = new Battle(setup);
+  rb.input({ t: 0, k: 'h', id: 'ironSovereign', x: 2, y: 24 }); rb.input({ t: 0, k: 'h', id: 'empressVela', x: 2, y: 25 });
+  rb.step();
+  const king = rb.units.find(u => u.type === 'ironSovereign')!;
+  if (!rb.events.some(e => e.e === 'bond') || king.maxHp <= king.hp - 1 || king.maxHp === Math.round(king.maxHp / 1.1)) errs.push('Royal Bond did not apply');
+  // amphibious: Tidebreaker lands in the red zone, others cannot
+  const ab = new Battle(setup);
+  let red = -1;
+  for (let i = 0; i < ab.noDeploy.length && red < 0; i++) if (ab.noDeploy[i] && ab.occ[i] < 0) red = i;
+  const rx = (red % 50) + 0.5, ry = Math.floor(red / 50) + 0.5;
+  if (!ab.canDeploy('h', 'tidebreaker', rx, ry)) errs.push('Tidebreaker cannot land in the red zone');
+  if (ab.canDeploy('h', 'ironSovereign', rx, ry)) errs.push('a normal robot landed in the red zone');
+  // home guard
+  if (!bot.snap.homeHero) errs.push('core 17 bot has no home guard');
+  else if (!new Battle(setup).units.some(u => u.type === 'sentinelPrime' && u.side === 1)) errs.push('home guard did not spawn');
+  check('new robots: abilities, Royal Bond, amphibious, home guard', !errs.length, errs.join('; ') || `${a.result.stars}★ ${a.result.pct}%`);
+}
 process.exit(fails ? 1 : 0);

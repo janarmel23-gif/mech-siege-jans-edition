@@ -116,3 +116,65 @@ export function promptBox(title: string, label: string, def = ''): Promise<strin
 }
 export function bar(frac: number, cls = '') { return h('div', { class: `bar ${cls}` }, h('div', { style: { width: `${Math.max(0, Math.min(1, frac)) * 100}%` } })); }
 export function stars(n: number, of = 3) { return h('span', { class: 'stars' }, Array.from({ length: of }, (_, i) => h('i', { class: i < n ? 'on' : '' }, '★'))); }
+
+// ---------------------------------------------------------------- juice: flying icons, count-ups, bounces, confetti
+const reduced = () => typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+/** Restart a short "bump" bounce on an element (resource bars, star bar, cards). */
+export function bump(el: Element | null | undefined) {
+  if (!el) return;
+  el.classList.remove('bump'); void (el as HTMLElement).offsetWidth; el.classList.add('bump');
+}
+/** Sends `n` small icons arcing from a screen point into a target element, then bumps the target. */
+export function flyIcons(from: { x: number; y: number }, to: Element | null | undefined, make: () => HTMLElement, n = 6, onArrive?: () => void) {
+  if (!to || reduced()) { onArrive?.(); return; }
+  const r = to.getBoundingClientRect();
+  const tx = r.left + Math.min(26, r.width / 2), ty = r.top + r.height / 2;
+  let left = n;
+  for (let i = 0; i < n; i++) {
+    const el = make();
+    el.classList.add('fly-icon');
+    const jx = (Math.random() - 0.5) * 60, jy = (Math.random() - 0.5) * 40;
+    Object.assign(el.style, { left: `${from.x + jx}px`, top: `${from.y + jy}px` });
+    document.body.appendChild(el);
+    const dx = tx - from.x - jx, dy = ty - from.y - jy;
+    const a = el.animate([
+      { transform: 'translate(-50%, -50%) scale(0.4)', opacity: 0 },
+      { transform: `translate(calc(-50% + ${dx * 0.15}px), calc(-50% + ${dy * 0.15 - 70}px)) scale(1.25)`, opacity: 1, offset: 0.3 },
+      { transform: `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px)) scale(0.7)`, opacity: 1 },
+    ], { duration: 650 + i * 55, delay: i * 35, easing: 'cubic-bezier(.55,0,.75,.4)', fill: 'forwards' });
+    a.onfinish = () => { el.remove(); bump(to); if (--left === 0) onArrive?.(); };
+  }
+}
+/** Counts a number up (or down) inside an element. */
+export function countUp(el: HTMLElement, from: number, to: number, ms = 900, format: (n: number) => string = fmt) {
+  if (reduced() || from === to) { el.textContent = format(to); return; }
+  const t0 = performance.now(), token = {};
+  (el as any)._anim = token;
+  const step = (now: number) => {
+    if ((el as any)._anim !== token) return;
+    const k = Math.min(1, (now - t0) / ms), e = 1 - Math.pow(1 - k, 3);
+    el.textContent = format(from + (to - from) * e);
+    if (k < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+/** Shows a number that glides to its new value instead of jumping; bounces `bumpEl` when it goes up. */
+export function setNum(el: HTMLElement, v: number, bumpEl?: Element | null) {
+  const prev = (el as any)._v as number | undefined;
+  (el as any)._v = v;
+  if (prev === undefined || Math.floor(prev) === Math.floor(v)) { if (prev === undefined) el.textContent = fmt(v); return; }
+  if (v > prev) bump(bumpEl ?? el);
+  countUp(el, prev, v, 600);
+}
+/** A short burst of confetti over the screen. */
+export function confetti(n = 90) {
+  if (reduced()) return;
+  const cols = ['#ffd23f', '#ff4fd8', '#3fe08a', '#3f9cff', '#ff7a3a', '#ffffff'];
+  const box = h('div', { class: 'confetti' });
+  for (let i = 0; i < n; i++) {
+    const p = h('i', { style: { left: `${Math.random() * 100}%`, background: cols[i % cols.length], animationDelay: `${Math.random() * 0.6}s`, animationDuration: `${1.8 + Math.random() * 1.4}s`, transform: `rotate(${Math.random() * 360}deg)` } });
+    box.appendChild(p);
+  }
+  document.body.appendChild(box);
+  setTimeout(() => box.remove(), 3800);
+}
