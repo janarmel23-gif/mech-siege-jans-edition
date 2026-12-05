@@ -10,6 +10,7 @@ import type { Request, Response, NextFunction } from 'express';
 import { Server } from 'socket.io';
 import { makeStore } from './store.ts';
 import { Game, HttpError } from './game.ts';
+import { Payments } from './payments.ts';
 
 try { if (fs.existsSync('.env')) process.loadEnvFile('.env'); } catch { /* ignore */ }
 
@@ -22,11 +23,14 @@ const store = makeStore();
 const game = new Game(store);
 await game.init();
 console.log(`[mech-siege] storage: ${store.backend.name}`);
+const payments = new Payments(store, game);
+console.log(`[mech-siege] gem purchases: ${payments.enabled ? (payments.testMode ? 'PayMongo TEST mode' : 'PayMongo LIVE') : 'off (set PAYMONGO_SECRET_KEY)'}`);
 
 const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
-app.use(express.json({ limit: '1mb' }));
+// keep the exact bytes too: PayMongo signs the raw webhook body
+app.use(express.json({ limit: '1mb', verify: (req, _res, buf) => { (req as any).rawBody = buf; } }));
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'same-origin');
@@ -84,6 +88,21 @@ app.post('/api/alliance/upgrade', route(r => game.citadelUpgrade(r.uid)));
 app.post('/api/alliance/donate', route(r => game.donateCredits(r.uid, r.body.amount)));
 app.get('/api/chat/:channel', route(r => game.history(r.uid, String(r.params.channel))));
 app.post('/api/chat', route(r => game.chatSend(r.uid, String(r.body.channel), r.body.text, r.body.kind, r.body.payload)));
+
+// ---- gem purchases (PayMongo)
+/** Only send players back to this game's own pages after paying. */
+function safeReturn(req: Request, to: unknown) {
+  try {
+    const u = new URL(String(to));
+    const own = u.host === req.headers.host;
+    if ((own || ORIGINS.includes(u.origin)) && /^https?:$/.test(u.protocol)) return u.origin + u.pathname;
+  } catch { /* fall through */ }
+  return `${req.protocol}://${req.headers.host}/`;
+}
+app.get('/api/pay/config', route(() => payments.config(), false));
+app.post('/api/pay/checkout', route(r => payments.checkout(r.uid, String(r.body.pack), safeReturn(r, r.body.returnTo))));
+app.get('/api/pay/status/:id', route(r => payments.status(r.uid, String(r.params.id))));
+app.post('/api/pay/webhook', route(r => payments.webhook(r.headers['paymongo-signature'] as string | undefined, (r as any).rawBody), false));
 
 const dist = path.resolve('dist');
 if (fs.existsSync(dist)) {

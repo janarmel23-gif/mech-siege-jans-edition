@@ -136,6 +136,34 @@ function showAuth(msg = '') {
 
 // ------------------------------------------------------------ game
 let socketBound = false;
+// ------------------------------------------------------------ gem purchases (back from PayMongo)
+let lastGemToast = '';
+function gemsArrived(gems: number, order = '') {
+  if (order && lastGemToast === order) return;
+  lastGemToast = order || String(Date.now());
+  audio.play('coin');
+  toast(`Payment received! ${gems.toLocaleString('en-US')} gems were added to your account.`, 'good');
+  store.refresh().catch(() => {});
+}
+async function checkReturnFromPayment() {
+  const q = new URLSearchParams(location.search);
+  const pay = q.get('pay');
+  if (!pay) return;
+  q.delete('pay');
+  history.replaceState(null, '', location.pathname + (q.toString() ? `?${q}` : '') + location.hash);
+  if (pay === 'cancelled') { toast('Purchase cancelled. You were not charged.'); return; }
+  toast('Checking your payment…');
+  for (let i = 0; i < 20; i++) {
+    try {
+      const r = await api.get(`/pay/status/${encodeURIComponent(pay)}`);
+      if (r.status === 'paid') { gemsArrived(r.gems, pay); return; }
+      if (r.status === 'mismatch') { toast('There was a problem with this payment. Please contact support.', 'error'); return; }
+    } catch (e) { if (i > 2) { toast((e as Error).message, 'error'); return; } }
+    await new Promise(res => setTimeout(res, 3000));
+  }
+  toast('Your payment is still being confirmed. The gems will appear as soon as it goes through.');
+}
+
 function enterGame(me: any) {
   authEl?.remove(); authEl = null;
   endShowcase();
@@ -144,6 +172,7 @@ function enterGame(me: any) {
   bindSocket();
   hud.mount();
   goHome();
+  checkReturnFromPayment();
   setTimeout(() => {
     const s = store.state;
     if (s && !s.stats.attacks && !localStorage.getItem('ms.tutorial')) {
@@ -162,6 +191,7 @@ function bindSocket() {
     if (d.request) { toast(`${d.request} sent you a friend request`, 'good'); if (hud.els.friendBadge) hud.els.friendBadge.style.display = ''; }
     if (d.accepted) toast(`${d.accepted} accepted your friend request`, 'good');
   });
+  sock.on('gems', (d: any) => { gemsArrived(d.gems, d.order); });
   sock.on('defended', (d: any) => { toast(`${d.attacker} attacked your outpost: ${'★'.repeat(d.stars)}${'☆'.repeat(3 - d.stars)} ${d.pct}%`, d.stars ? 'error' : 'good'); store.refresh().catch(() => {}); });
   sock.on('connect_error', (e: any) => { if (String(e?.message) === 'unauthorized') sessionExpired(); });
   socketBound = true;

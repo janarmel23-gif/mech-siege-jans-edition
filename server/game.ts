@@ -163,6 +163,15 @@ export class Game {
     p.state = s; p.core = coreLevel(s); p.trophies = s.trophies; p.xpLevel = xpLevel(s); p.alliance = s.alliance ?? ''; p.lastActive = Date.now();
     this.store.players.set(p);
   }
+  /** Add bought gems to a player (called once per confirmed payment). */
+  grantGems(id: string, gems: number) {
+    if (!this.states.has(id)) return false;
+    const s = this.state(id);
+    s.res.gems += gems;
+    s.stats.gemsBought = (s.stats.gemsBought || 0) + gems;
+    this.save(id);
+    return true;
+  }
   me(id: string) {
     const s = this.state(id);
     return { userId: id, state: s, serverNow: Date.now(), alliance: s.alliance ? this.allianceInfo(s.alliance) : null };

@@ -28,6 +28,7 @@ export const TABLES: TableDef[] = [
   { name: 'Battles', cols: [['id', 's'], ['time', 'n'], ['kind', 's'], ['attacker', 's'], ['attackerName', 's'], ['defender', 's'], ['defenderName', 's'], ['stars', 'n'], ['pct', 'n'], ['trophies', 'n'], ['loot', 'j'], ['replay', 'j']] },
   { name: 'Chat', cols: [['id', 's'], ['time', 'n'], ['channel', 's'], ['from', 's'], ['fromName', 's'], ['text', 's'], ['kind', 's'], ['payload', 'j']] },
   { name: 'Alliances', cols: [['id', 's'], ['name', 's'], ['data', 'j']] },
+  { name: 'Payments', cols: [['id', 's'], ['user', 's'], ['username', 's'], ['pack', 's'], ['gems', 'n'], ['amount', 'n'], ['status', 's'], ['session', 's'], ['created', 'n'], ['paid', 'n'], ['payment', 's']] },
 ];
 
 const CELL_LIMIT = 49000;
@@ -170,6 +171,7 @@ export class Store {
   get battles() { return this.tables.Battles; }
   get chat() { return this.tables.Chat; }
   get alliances() { return this.tables.Alliances; }
+  get payments() { return this.tables.Payments; }
   async init() {
     await this.backend.load(Object.values(this.tables));
     setInterval(() => this.flush(), this.backend.interval).unref();

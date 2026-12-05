@@ -14,7 +14,8 @@ import { openPlayer } from './social.ts';
 import type { Gfx, Preset } from '../engine/world.ts';
 import { autoLayout, LAYOUT_STYLES } from '../../../shared/layout.ts';
 import type { LayoutStyle } from '../../../shared/layout.ts';
-import { OFFERS, SCENERIES, AURAS, TRADER_CORE, FANCY_CORE, periodOf, sectionOffers, untilMidnight, untilTuesday } from '../../../shared/shop.ts';
+import { OFFERS, SCENERIES, AURAS, TRADER_CORE, FANCY_CORE, periodOf, sectionOffers, untilMidnight, untilTuesday, gemPackBonus } from '../../../shared/shop.ts';
+import type { GemPack } from '../../../shared/shop.ts';
 import type { Offer } from '../../../shared/shop.ts';
 import {
   BUILDINGS, UNITS, SPELLS, HEROES, EQUIPMENT, PETS, SQUADS, ITEMS, SKINS, RARITY, RES, LEAGUES, GUARDIANS,
@@ -762,7 +763,7 @@ const offerGrid = (list: Offer[]) => h('div', { class: 'offer-grid' }, list.map(
 function renderOffers() {
   const t = now();
   return [
-    h('p', { class: 'muted small' }, 'All prices are in gems or other in-game currencies. This version has no real-money purchases.'),
+    h('p', { class: 'muted small' }, 'Prices here are in gems or other in-game currencies. Gems can be bought in the 💎 Gems & Medals tab.'),
     wallet(['gems']),
     h('h3', null, '⭐ Special offers'), h('p', { class: 'muted small' }, 'Big-value bundles. Each can be bought once.'), offerGrid(sectionOffers('special', t)),
     h('h3', null, isDecember(t) ? '❄️ Seasonal packs (Frostfall)' : '📅 Seasonal packs'), offerGrid(sectionOffers('seasonal', t)),
@@ -771,10 +772,48 @@ function renderOffers() {
   ];
 }
 
+// real-money gem packs (PayMongo); the server says whether purchases are switched on
+let payCfg: { enabled: boolean; testMode: boolean; packs: GemPack[] } | null = null;
+let payCfgLoading = false;
+function loadPayConfig() {
+  if (payCfg || payCfgLoading) return;
+  payCfgLoading = true;
+  api.get('/pay/config').then(c => { payCfg = c; store.emit(); }).catch(() => {}).finally(() => { payCfgLoading = false; });
+}
+let buying = false;
+async function buyGems(p: GemPack) {
+  if (buying) return;
+  buying = true;
+  try {
+    const r = await api.post('/pay/checkout', { pack: p.id, returnTo: location.origin + location.pathname });
+    toast('Opening the secure PayMongo checkout…');
+    location.href = r.url;
+  } catch (e) { toast((e as Error).message, 'error'); buying = false; }
+}
+function renderGemPacks() {
+  loadPayConfig();
+  const out: any[] = [h('h3', null, '💳 Buy gems')];
+  if (!payCfg) return [...out, h('p', { class: 'muted small' }, 'Loading…')];
+  if (!payCfg.enabled) return [...out, h('p', { class: 'muted small' }, 'Gem packs are coming soon.')];
+  out.push(h('p', { class: 'muted small' }, payCfg.testMode
+    ? '🧪 Test mode: no real money is charged. Use PayMongo test payments.'
+    : 'Pay with GCash, Maya, card or QR Ph through PayMongo. Gems are added as soon as your payment is confirmed.'));
+  out.push(h('div', { class: 'offer-grid' }, payCfg.packs.map(p => {
+    const bonus = gemPackBonus(p);
+    return h('div', { class: 'offer' },
+      bonus ? h('div', { class: 'badge' }, `+${bonus}% gems`) : null,
+      h('div', { class: 'offer-icon' }, p.gems >= 7000 ? '💰' : '💎'),
+      h('div', { class: 'name' }, `${fmt(p.gems)} gems`), h('div', { class: 'sub' }, p.name),
+      btn(`₱${p.php.toLocaleString('en-US')}`, () => buyGems(p), 'green small'));
+  })));
+  return out;
+}
+
 function renderGemsMedals() {
   const t = now();
   return [
     wallet(['gems', 'credits']),
+    ...renderGemPacks(),
     h('h3', null, '💎 Spend gems'),
     h('div', { class: 'offer-grid' }, Object.values(ITEMS).map(d => h('div', { class: 'offer' }, h('div', { class: 'offer-icon' }, d.snack ? '🔋' : d.id === 'alloyChest' ? '🧰' : '⚙️'),
       h('div', { class: 'name' }, d.name), h('div', { class: 'sub' }, d.desc),

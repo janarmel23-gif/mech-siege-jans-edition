@@ -59,7 +59,7 @@ Made with **Three.js** (3D), **TypeScript**, **Vite**, **Express** and **Socket.
   - Fancy Shop (Command Core 10): Chrome Statue, Engineer Bust and glowing core auras, paid for with Starshards
   - Trader (Command Core 6, gem offers from Core 8): 5 offers that refresh every Tuesday, plus event offers in December
   - Sceneries: change the whole look of the island (tropical, autumn, twilight, frozen, ember)
-- The shop only uses in-game currencies. There are no real-money payments: selling real items would need a payment provider such as Stripe, Google Play or the App Store.
+- Gems can be bought with real money through PayMongo (GCash, Maya, cards, QR Ph). Purchases stay off until `PAYMONGO_SECRET_KEY` and `PAYMONGO_WEBHOOK_SECRET` are set on the server; see `server/payments.ts`. Everything else in the shop uses in-game currencies.
 - **Frostfall**, the December winter event, with:
   - snow on the island
   - a daily gift calendar
@@ -218,6 +218,8 @@ scripts/   dev runner and tests
 |---|---|
 | `PORT` | Server port (default `3001`) |
 | `GOOGLE_SHEET_ID`, `GOOGLE_SERVICE_ACCOUNT_EMAIL`, `GOOGLE_PRIVATE_KEY` | Google Sheets storage. Leave empty to use `data/db.json` |
+| `PAYMONGO_SECRET_KEY`, `PAYMONGO_WEBHOOK_SECRET` | Turn on real-money gem packs through PayMongo (test keys `sk_test_...` first). Optional `PAYMONGO_METHODS`, e.g. `gcash,paymaya,card,qrph` |
+| `TESTER_USERS` | Comma-separated usernames whose resources and gems are refilled on every request, for testing |
 | `CORS_ORIGINS` | Comma-separated list of other sites allowed to use the API |
 | `DEV_RICH` | `1` makes new accounts start with lots of resources (testing only) |
 | `VITE_SERVER_URL` | Build time: server address, when the client is hosted somewhere else |

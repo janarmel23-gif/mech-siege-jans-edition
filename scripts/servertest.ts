@@ -7,6 +7,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { Store, FileBackend } from '../server/store.ts';
 import { Game } from '../server/game.ts';
+import { Payments } from '../server/payments.ts';
+import crypto from 'node:crypto';
 import { BUILDINGS } from '../shared/data.ts';
 import { coreLevel } from '../shared/economy.ts';
 
@@ -132,6 +134,49 @@ check('non-tester is not refilled', ta.res.gems < 9_999_999);
 const gemsBefore = tb.res.gems;
 tb.res.gems = 5;
 check('tester refills after spending', game2.state(B).res.gems === gemsBefore);
+
+// ---------------------------------------------------------------- gem purchases (simulated PayMongo)
+const sessions = new Map<string, any[]>();
+const calls: { url: string; init: any }[] = [];
+let sn = 0;
+const fakeFetch: any = async (url: string, init: any) => {
+  calls.push({ url, init });
+  const ok = (d: any) => new Response(JSON.stringify(d), { status: 200 });
+  if (init.method === 'POST' && url.endsWith('/checkout_sessions')) { const id = `cs_test_${++sn}`; sessions.set(id, []); return ok({ data: { id, attributes: { checkout_url: `https://checkout.paymongo.com/${id}` } } }); }
+  const m = /checkout_sessions\/(cs_test_\d+)$/.exec(url);
+  if (init.method === 'GET' && m) return ok({ data: { id: m[1], attributes: { payments: sessions.get(m[1]) ?? [] } } });
+  return new Response('{}', { status: 404 });
+};
+const pay = new Payments(store2, game2, fakeFetch);
+pay.secret = 'sk_test_x'; pay.webhookSecret = 'whsk_test';
+const sign = (raw: Buffer) => { const t = '1700000000'; return `t=${t},te=${crypto.createHmac('sha256', 'whsk_test').update(`${t}.${raw}`).digest('hex')},li=`; };
+const paidEvent = (sid: string, ref: string) => Buffer.from(JSON.stringify({ data: { id: 'evt_1', attributes: { type: 'checkout_session.payment.paid', livemode: false, data: { id: sid, type: 'checkout_session', attributes: { reference_number: ref } } } } }));
+const gems0 = game2.state(A).res.gems;
+const co = await pay.checkout(A, 'pouch', 'https://example.test/');
+const sent = JSON.parse(calls[0].init.body).data.attributes;
+check('checkout returns the PayMongo page', co.url.startsWith('https://checkout.paymongo.com/'));
+check('checkout charges centavos with the order as reference', sent.line_items[0].amount === 4900 && sent.line_items[0].currency === 'PHP' && sent.reference_number === co.orderId && sent.success_url.includes(co.orderId));
+check('unpaid order adds nothing', (await pay.status(A, co.orderId)).status === 'pending' && game2.state(A).res.gems === gems0);
+await throws('webhook with a bad signature is rejected', () => pay.webhook('t=1,te=deadbeef,li=', paidEvent('cs_test_1', co.orderId)), /signature/i);
+check('paid webhook without a real payment adds nothing', (await pay.webhook(sign(paidEvent('cs_test_1', co.orderId)), paidEvent('cs_test_1', co.orderId))).status === 'pending' && game2.state(A).res.gems === gems0);
+sessions.set('cs_test_1', [{ id: 'pay_1', attributes: { status: 'paid', amount: 4900, currency: 'PHP' } }]);
+const ev1 = paidEvent('cs_test_1', co.orderId);
+const r1 = await pay.webhook(sign(ev1), ev1);
+check('signed webhook for a paid order adds the gems', r1.status === 'paid' && game2.state(A).res.gems === gems0 + 500);
+await pay.webhook(sign(ev1), ev1); await pay.status(A, co.orderId);
+await Promise.all([pay.reconcile(co.orderId), pay.reconcile(co.orderId)]);
+check('repeats never add the gems twice', game2.state(A).res.gems === gems0 + 500 && store2.payments.get(co.orderId)!.status === 'paid');
+await throws('another player cannot check your order', () => pay.status(B, co.orderId), /not found/i);
+const co2 = await pay.checkout(A, 'vault', 'https://example.test/');
+sessions.set('cs_test_2', [{ id: 'pay_2', attributes: { status: 'paid', amount: 4900, currency: 'PHP' } }]);
+check('a payment of the wrong amount is not credited', (await pay.status(A, co2.orderId)).status === 'mismatch' && game2.state(A).res.gems === gems0 + 500);
+const co3 = await pay.checkout(A, 'sack', 'https://example.test/');
+sessions.set('cs_test_3', [{ id: 'pay_3', attributes: { status: 'paid', amount: 9900, currency: 'PHP' } }]);
+const ev3 = Buffer.from(JSON.stringify({ event_type: 'send.webhook', data: { type: 'checkout_session.payment.paid', livemode: false, data: { id: 'cs_test_3' } } }));
+check('the other webhook format from the docs also works', (await pay.webhook(sign(ev3), ev3)).status === 'paid' && game2.state(A).res.gems === gems0 + 1700);
+await throws('unknown gem pack rejected', () => pay.checkout(A, 'free-gems', 'https://example.test/'), /unknown/i);
+pay.secret = '';
+await throws('purchases are off without a PayMongo key', () => pay.checkout(A, 'pouch', 'https://example.test/'), /not available/i);
 
 fs.rmSync(dir, { recursive: true, force: true });
 console.log(fails ? `\n${fails} check(s) FAILED` : '\nAll server checks passed');

@@ -1,8 +1,8 @@
 // ============================================================================
 // The Shop: special & daily offers, gem and medal (Citadel Credit) items,
 // permanent decorations, the Fancy Shop (Starshards), the weekly Trader and
-// island sceneries. Everything is priced in in-game currencies: this build has
-// no real-money payments.
+// island sceneries, priced in in-game currencies; plus real-money gem packs
+// (GEM_PACKS, paid through PayMongo, see server/payments.ts).
 // ============================================================================
 import type { Cost, Reward } from './data.ts';
 
@@ -161,4 +161,21 @@ export function refreshShop(sh: ShopState, now: number) {
   if (sh.day !== d) { clear('day'); sh.day = d; }
   if (sh.week !== w) { clear('week'); sh.week = w; }
   if (sh.month !== m) { clear('month'); sh.month = m; }
+}
+
+// ---------------------------------------------------------------- real-money gem packs
+// Paid through PayMongo (GCash, Maya, cards, QR Ph). Gems are added by the server
+// only after PayMongo confirms the payment. Prices are in Philippine pesos.
+export interface GemPack { id: string; gems: number; php: number; name: string }
+export const GEM_PACKS: GemPack[] = [
+  { id: 'pouch', name: 'Pouch of Gems', gems: 500, php: 49 },
+  { id: 'sack', name: 'Sack of Gems', gems: 1200, php: 99 },
+  { id: 'box', name: 'Box of Gems', gems: 2600, php: 199 },
+  { id: 'chest', name: 'Chest of Gems', gems: 7000, php: 499 },
+  { id: 'vault', name: 'Vault of Gems', gems: 15000, php: 999 },
+];
+/** Extra gems per peso compared with the smallest pack, as a whole percent. */
+export function gemPackBonus(p: GemPack) {
+  const base = GEM_PACKS[0].gems / GEM_PACKS[0].php;
+  return Math.max(0, Math.round((p.gems / p.php / base - 1) * 100));
 }
