@@ -185,5 +185,6 @@ export class Store {
 export function makeStore(): Store {
   const id = process.env.GOOGLE_SHEET_ID, email = process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL, key = process.env.GOOGLE_PRIVATE_KEY;
   if (id && email && key) return new Store(new SheetsBackend(id, email, key));
+  if (process.env.RENDER) console.warn('[store] WARNING: saving to a local file on Render. Its disk is wiped on every restart, so accounts will be lost. Set GOOGLE_SHEET_ID, GOOGLE_SERVICE_ACCOUNT_EMAIL and GOOGLE_PRIVATE_KEY (see README, "Google Sheets setup").');
   return new Store(new FileBackend(path.resolve('data', 'db.json')));
 }

@@ -69,8 +69,15 @@ function showcase() {
   }
   world.root.add(buildWallMeshes(walls));
   world.focus(0, 0, 58); // the login background stays still (no orbiting camera)
+  world.idleFps = 24;    // ...so it needs few frames, which keeps typing smooth on slow devices
 }
-function endShowcase() { if (showcaseUpd) world.updaters.delete(showcaseUpd); showcaseUpd = null; }
+function endShowcase() { if (showcaseUpd) world.updaters.delete(showcaseUpd); showcaseUpd = null; world.idleFps = 0; }
+let autoToast = false;
+world.onAutoQuality = p => {
+  if (autoToast) return;
+  autoToast = true;
+  toast(`Graphics lowered${p === 'custom' ? '' : ` to ${p}`} so the game runs smoothly. You can change this in Settings.`);
+};
 
 // ------------------------------------------------------------ auth screen
 let authEl: HTMLElement | null = null;

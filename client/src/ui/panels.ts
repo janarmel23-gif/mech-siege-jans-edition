@@ -702,7 +702,7 @@ export async function openLeaderboard() {
 // ------------------------------------------------------------ graphics settings
 function graphicsSettings() {
   const w = app.world, g = w.gfx;
-  const set = (c: Partial<Gfx>) => { w.applyGfx({ preset: 'custom', ...c }); store.emit(); };
+  const set = (c: Partial<Gfx>) => { w.applyGfx({ preset: 'custom', auto: false, ...c }); store.emit(); };
   const seg = <T,>(opts: [T, string][], cur: T, pick: (v: T) => void) =>
     h('div', { class: 'seg' }, opts.map(([v, label]) => btn(label, () => pick(v), v === cur ? '' : 'grey')));
   const opt = (label: string, hint: string, control: any) =>
@@ -712,8 +712,10 @@ function graphicsSettings() {
   const presets: [Preset, string][] = [['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['ultra', 'Ultra']];
   return [
     h('h3', null, 'Graphics'),
-    h('div', { class: 'seg presets' }, presets.map(([p, label]) => btn(label, () => { w.setQuality(p); store.emit(); }, g.preset === p ? '' : 'grey'))),
-    h('p', { class: 'muted small' }, g.preset === 'custom' ? 'Custom settings. Pick a preset to reset them.' :
+    h('div', { class: 'seg presets' },
+      btn('Auto', () => { w.setAuto(); store.emit(); }, g.auto ? '' : 'grey'),
+      ...presets.map(([p, label]) => btn(label, () => { w.setQuality(p); store.emit(); }, !g.auto && g.preset === p ? '' : 'grey'))),
+    h('p', { class: 'muted small' }, g.auto ? `Auto (now ${g.preset}): the game lowers the graphics by itself if it starts to lag.` : g.preset === 'custom' ? 'Custom settings. Pick a preset to reset them.' :
       { low: 'Fastest. Best for older phones and saving battery.', medium: 'Balanced for most phones and laptops.', high: 'Sharp shadows, glow and smooth edges.', ultra: 'Extra resolution and anti-aliasing for strong graphics cards.' }[g.preset]),
     opt('Resolution', 'Lower is faster, higher is sharper', seg([[0.5, '50%'], [0.75, '75%'], [0.9, '90%'], [1, '100%'], [1.25, '125%'], [1.5, '150%']], g.res, v => set({ res: v }))),
     opt('Shadows', 'Shadows cast by buildings, trees and troops', seg([[0, 'Off'], [1, 'Low'], [2, 'Medium'], [3, 'High']], g.shadows, v => set({ shadows: v }))),

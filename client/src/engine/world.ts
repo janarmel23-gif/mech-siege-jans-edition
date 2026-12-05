@@ -63,27 +63,39 @@ const sstep = (a: number, b: number, v: number) => { const t = Math.min(1, Math.
 
 export type Preset = 'low' | 'medium' | 'high' | 'ultra';
 export type Quality = Preset | 'custom';
-/** Graphics options. res scales the device pixel ratio; shadows 0-3 = off/low/medium/high; fps 0 = unlimited. */
-export interface Gfx { preset: Quality; res: number; shadows: number; bloom: boolean; aa: boolean; foliage: boolean; sky: boolean; fps: number; bright: number; detail: boolean; ao: boolean }
-export const GFX_PRESETS: Record<Preset, Omit<Gfx, 'preset' | 'bright'>> = {
-  low: { res: 0.75, shadows: 0, bloom: false, aa: false, foliage: false, sky: false, fps: 30, detail: false, ao: false },
-  medium: { res: 0.9, shadows: 2, bloom: true, aa: false, foliage: true, sky: true, fps: 60, detail: true, ao: false },
-  high: { res: 1, shadows: 3, bloom: true, aa: true, foliage: true, sky: true, fps: 0, detail: true, ao: true },
+/** Graphics options. res scales the device pixel ratio; shadows 0-3 = off/low/medium/high; fps 0 = unlimited.
+ *  auto: the game lowers the preset by itself when the frame rate drops. */
+export interface Gfx { preset: Quality; res: number; shadows: number; bloom: boolean; aa: boolean; foliage: boolean; sky: boolean; fps: number; bright: number; detail: boolean; ao: boolean; auto: boolean }
+export const GFX_PRESETS: Record<Preset, Omit<Gfx, 'preset' | 'bright' | 'auto'>> = {
+  low: { res: 0.7, shadows: 0, bloom: false, aa: false, foliage: false, sky: false, fps: 30, detail: false, ao: false },
+  medium: { res: 0.85, shadows: 1, bloom: true, aa: false, foliage: true, sky: true, fps: 60, detail: true, ao: false },
+  high: { res: 1, shadows: 2, bloom: true, aa: true, foliage: true, sky: true, fps: 60, detail: true, ao: false },
   ultra: { res: 1.5, shadows: 3, bloom: true, aa: true, foliage: true, sky: true, fps: 0, detail: true, ao: true },
 };
+const PRESET_ORDER: Preset[] = ['ultra', 'high', 'medium', 'low'];
+const COARSE = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches;
+/** A starting preset from what the device reports: phones and low-end machines start lighter. */
+export function detectPreset(): Preset {
+  const nav = navigator as any;
+  const cores = nav.hardwareConcurrency || 4, mem = nav.deviceMemory || 4;
+  if (COARSE) return cores <= 4 || mem <= 3 ? 'low' : 'medium';
+  return cores <= 4 || mem <= 4 ? 'medium' : 'high';
+}
 const SHADOW_SIZES = [0, 1024, 2048, 4096];
 function loadGfx(): Gfx {
-  const def: Gfx = { preset: 'high', ...GFX_PRESETS.high, bright: 1 };
+  const def: Gfx = { preset: 'high', ...GFX_PRESETS.high, bright: 1, auto: true };
   try {
     const saved = JSON.parse(localStorage.getItem('ms.gfx') || 'null');
     if (saved && typeof saved === 'object') {
       // settings saved before the realism options existed: take them from the saved preset
       const p = (saved.preset in GFX_PRESETS ? saved.preset : 'high') as Preset;
+      // a player who never picked settings by hand follows the current (lighter) presets
+      if (saved.auto !== false && saved.preset in GFX_PRESETS) return { ...def, ...saved, ...GFX_PRESETS[p], auto: true };
       return { ...def, detail: GFX_PRESETS[p].detail, ao: GFX_PRESETS[p].ao, ...saved };
     }
   } catch { /* ignore a broken saved value */ }
   const old = localStorage.getItem('ms.quality') as Preset | null;
-  const p: Preset = old && old in GFX_PRESETS ? old : matchMedia('(pointer: coarse)').matches ? 'medium' : 'high';
+  const p: Preset = old && old in GFX_PRESETS ? old : detectPreset();
   return { ...def, preset: p, ...GFX_PRESETS[p] };
 }
 export interface Tile { x: number; y: number; fx: number; fy: number }
@@ -124,6 +136,11 @@ export class World {
   quality: Quality = 'high';
   gfx: Gfx = loadGfx();
   private lastFrame = 0;
+  /** A frame-rate cap for screens that barely move (the login background); 0 = none. */
+  idleFps = 0;
+  /** Called when automatic quality lowers the graphics. */
+  onAutoQuality: ((preset: Quality) => void) | null = null;
+  private perf = { t: 0, frames: 0, slow: 0, warm: 0 };
   cam = { x: 0, z: 2, dist: 46, yaw: Math.PI / 4, pitch: 0.95, tx: 0, tz: 2, tdist: 46, tyaw: Math.PI / 4 };
   limits = { min: 14, max: 78 };
   shakeAmt = 0;
@@ -211,7 +228,8 @@ export class World {
     const g = Object.assign(this.gfx, change);
     localStorage.setItem('ms.gfx', JSON.stringify(g));
     this.quality = g.preset;
-    this.renderer.setPixelRatio(Math.max(0.5, Math.min(window.devicePixelRatio || 1, 2) * g.res));
+    this.renderer.setPixelRatio(Math.max(0.5, Math.min(window.devicePixelRatio || 1, COARSE ? 1.5 : 2) * g.res));
+    this.perf.warm = performance.now() + 3000; // shaders recompile after a change: don't judge speed yet
     this.renderer.toneMappingExposure = 1.05 * g.bright;
     // shadows
     const on = g.shadows > 0;
@@ -248,7 +266,33 @@ export class World {
     this.resize();
   }
 
-  setQuality(p: Preset) { this.applyGfx({ preset: p, ...GFX_PRESETS[p] }); }
+  /** A preset picked by the player: automatic quality stops changing it. */
+  setQuality(p: Preset) { this.applyGfx({ preset: p, ...GFX_PRESETS[p], auto: false }); }
+  /** Back to automatic quality, starting from the preset that suits this device. */
+  setAuto() { const p = detectPreset(); this.applyGfx({ preset: p, ...GFX_PRESETS[p], auto: true }); }
+
+  /** Count frames; after two slow 2.5 s windows in a row, step the graphics down. */
+  private watchPerf(now: number, cap: number) {
+    const p = this.perf;
+    if (!this.gfx.auto) return;
+    // first frame, back from a hidden tab, or the window is in the background (browsers slow those down on purpose)
+    if (!p.t || now - this.lastFrame > 500 || document.hidden || !document.hasFocus()) { p.t = now; p.frames = 0; return; }
+    p.frames++;
+    const span = now - p.t;
+    if (span < 2500) return;
+    const fps = (p.frames * 1000) / span;
+    p.t = now; p.frames = 0;
+    if (now < p.warm) return;
+    p.slow = fps < Math.min(cap, 60) * 0.75 ? p.slow + 1 : 0;
+    if (p.slow >= 2) { p.slow = 0; this.lowerQuality(); }
+  }
+  private lowerQuality() {
+    const i = PRESET_ORDER.indexOf(this.gfx.preset as Preset);
+    if (i >= 0 && i < PRESET_ORDER.length - 1) { const n = PRESET_ORDER[i + 1]; this.applyGfx({ preset: n, ...GFX_PRESETS[n] }); }
+    else if (this.gfx.res > 0.55) this.applyGfx({ res: Math.round((this.gfx.res - 0.1) * 100) / 100 });
+    else return;
+    this.onAutoQuality?.(this.gfx.preset);
+  }
 
   resize() {
     const w = this.el.clientWidth || window.innerWidth, h = this.el.clientHeight || window.innerHeight;
@@ -817,7 +861,9 @@ float gnz(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
 
   frame() {
     const t0 = performance.now();
-    if (this.gfx.fps && t0 - this.lastFrame < 1000 / this.gfx.fps - 2) return; // FPS limit
+    const cap = Math.min(this.gfx.fps || Infinity, this.idleFps || Infinity);
+    if (cap < Infinity && t0 - this.lastFrame < 1000 / cap - 2) return; // FPS limit
+    this.watchPerf(t0, cap);
     this.lastFrame = t0;
     const dt = Math.min(0.05, this.clock.getDelta());
     this.time += dt;
