@@ -6,7 +6,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Store, FileBackend } from '../server/store.ts';
-import { Game } from '../server/game.ts';
+import { Game, tokenHash } from '../server/game.ts';
+import { Recovery } from '../server/recovery.ts';
 import { Payments } from '../server/payments.ts';
 import crypto from 'node:crypto';
 import { BUILDINGS } from '../shared/data.ts';
@@ -177,6 +178,69 @@ check('the other webhook format from the docs also works', (await pay.webhook(si
 await throws('unknown gem pack rejected', () => pay.checkout(A, 'free-gems', 'https://example.test/'), /unknown/i);
 pay.secret = '';
 await throws('purchases are off without a PayMongo key', () => pay.checkout(A, 'pouch', 'https://example.test/'), /not available/i);
+
+// ---------------------------------------------------------------- security: sessions, passwords, email codes
+{
+  const accA = store2.accounts.get(A)!;
+  check('sessions are stored only as hashes', JSON.stringify(accA).indexOf(relog.token) < 0 && String(accA.tokens[0]?.h).startsWith('h:'));
+  const kicked: [string, string][] = [];
+  game2.onSignedOut = (uid, keep) => kicked.push([uid, keep]);
+  const t1 = (await game2.login('alpha_bot', 'password-a1', '9.9.9.1')).token;
+  const t2 = (await game2.login('alpha_bot', 'password-a1', '9.9.9.2')).token;
+  check('a new sign-in keeps only one session', game2.auth(t2) === A && store2.accounts.get(A)!.tokens.length === 1);
+  await throws('the older device is signed out', () => game2.auth(t1), /another device/i);
+  await throws('tokens from before the restart are signed out too', () => game2.auth(relog.token), /another device/i);
+  check('the old device is told to sign out', kicked.length === 2 && kicked[1][0] === A && kicked[1][1] === tokenHash(t2));
+  game2.sessions.get(tokenHash(t2))!.at = Date.now() - 31 * 86_400_000;
+  await throws('sessions expire after 30 days', () => game2.auth(t2), /expired/i);
+
+  await throws('password equal to the username rejected', () => game2.signup('delta_bot', 'Delta_Bot'), /username/i);
+  await throws('common password rejected', () => game2.signup('delta_bot', 'password123'), /easy to guess/i);
+  await throws('one-letter password rejected', () => game2.signup('delta_bot', 'aaaaaaaaaaaa'), /easy to guess/i);
+  await throws('7-character password rejected', () => game2.signup('delta_bot', 'abc1234'), /8-100/);
+  for (let i = 0; i < 5; i++) await game2.login('bravo_bot', 'wrong-guess', '8.8.8.8').catch(() => {});
+  await throws('5 wrong guesses lock that name from that network', () => game2.login('bravo_bot', 'password-b2', '8.8.8.8'), /too many/i);
+  check('the real owner on another network still gets in', !!(await game2.login('bravo_bot', 'password-b2', '7.7.7.7')).token);
+  const ipSign = [];
+  for (let i = 0; i < 6; i++) ipSign.push(await game2.signup(`spam_${i}`, 'long-pass-99', '6.6.6.6').then(() => 'ok', e => e.message));
+  check('sign-ups are limited per network', ipSign.slice(0, 5).every(x => x === 'ok') && /too many/i.test(ipSign[5]));
+
+  // emailed one-time codes, with a fake mailer that keeps the messages
+  const mails: { to: string; text: string }[] = [];
+  const rec = new Recovery(store2, game2, { name: 'test', enabled: true, async send(to, _s, text) { mails.push({ to, text }); } });
+  const lastCode = () => /code is (\d{6})/.exec(mails[mails.length - 1]?.text ?? '')?.[1] ?? '';
+  const st = await rec.startEmail(A, ' Alpha.Bot@Example.com ', '5.5.5.5');
+  check('confirming an email sends a code to it', mails.length === 1 && mails[0].to === 'alpha.bot@example.com' && st.sentTo === 'al•••••••@example.com' && lastCode().length === 6);
+  await throws('another code within a minute is refused', () => rec.startEmail(A, 'alpha.bot@example.com', '5.5.5.5'), /wait a minute/i);
+  const good = lastCode(), wrong = good === '000000' ? '111111' : '000000';
+  await throws('a wrong code does not confirm', () => rec.confirmEmail(A, wrong), /wrong or expired/i);
+  check('the right code confirms the email', rec.confirmEmail(A, good).ok && game2.me(A).account.emailOk === true);
+  await throws('a code works only once', () => rec.confirmEmail(A, good), /wrong or expired/i);
+  await throws('one email per account', () => rec.startEmail(B, 'ALPHA.BOT@example.com', '5.5.5.6'), /already used/i);
+
+  const n0 = mails.length;
+  const r0 = await rec.forgot('no_such_player', '4.4.4.4');
+  const r1 = await rec.forgot('bravo_bot', '4.4.4.4'); // has no email
+  const r2 = await rec.forgot('alpha.bot@example.com', '4.4.4.4');
+  check('forgot password gives the same answer for every account', r0.message === r1.message && r1.message === r2.message);
+  check('only a confirmed email gets a reset code', mails.length === n0 + 1 && mails[n0].to === 'alpha.bot@example.com');
+  const rc = lastCode();
+  await throws('the reset still checks the new password', () => rec.reset('alpha_bot', rc, 'short'), /8-100/);
+  const before = (await game2.login('alpha_bot', 'password-a1', '9.9.9.3')).token;
+  const done = await rec.reset('alpha_bot', rc, 'brand-new-pass-7');
+  check('the code resets the password and signs in', !!done.token && game2.auth(done.token) === A);
+  await throws('reset signs out the other device', () => game2.auth(before), /another device/i);
+  await throws('the old password no longer works', () => game2.login('alpha_bot', 'password-a1', '9.9.9.4'), /wrong/i);
+  check('the new password works', !!(await game2.login('alpha_bot', 'brand-new-pass-7', '9.9.9.4')).token);
+  await throws('a reset code works only once', () => rec.reset('alpha_bot', rc, 'another-pass-8'), /wrong or expired/i);
+
+  await rec.startEmail(B, 'bravo@example.com', '5.5.5.7');
+  const bc = lastCode(), bw = bc === '000000' ? '111111' : '000000';
+  for (let i = 0; i < 5; i++) await Promise.resolve().then(() => rec.confirmEmail(B, bw)).catch(() => {});
+  await throws('5 wrong tries cancel the code', () => rec.confirmEmail(B, bc), /wrong or expired/i);
+  await throws('change password needs the current one', () => game2.changePassword(A, 'nope-nope-1', 'other-pass-55'), /current password/i);
+  check('change password works', (await game2.changePassword(A, 'brand-new-pass-7', 'other-pass-55')).ok);
+}
 
 fs.rmSync(dir, { recursive: true, force: true });
 console.log(fails ? `\n${fails} check(s) FAILED` : '\nAll server checks passed');

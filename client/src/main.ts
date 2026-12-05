@@ -88,18 +88,21 @@ function showAuth(msg = '') {
   authEl?.remove();
   let mode: 'login' | 'signup' = localStorage.getItem('ms.hasAccount') ? 'login' : 'signup';
   const user = h('input', { class: 'input', placeholder: 'Username (3-16 letters, numbers, _)', maxlength: 16, autocomplete: 'username' }) as HTMLInputElement;
-  const pass = h('input', { class: 'input', type: 'password', placeholder: 'Password (min 6 characters)', maxlength: 72, autocomplete: 'current-password' }) as HTMLInputElement;
-  const pass2 = h('input', { class: 'input', type: 'password', placeholder: 'Repeat password', maxlength: 72, autocomplete: 'new-password' }) as HTMLInputElement;
+  const pass = h('input', { class: 'input', type: 'password', placeholder: 'Password', maxlength: 100, autocomplete: 'current-password' }) as HTMLInputElement;
+  const pass2 = h('input', { class: 'input', type: 'password', placeholder: 'Repeat password', maxlength: 100, autocomplete: 'new-password' }) as HTMLInputElement;
   const err = h('div', { class: 'err' }, msg);
   const go = btn('Log in', () => submit(), 'green');
   go.style.width = '100%';
   const tL = btn('Log in', () => setMode('login'), 'tab');
   const tS = btn('Sign up', () => setMode('signup'), 'tab');
+  const forgot = h('a', { class: 'auth-link', href: '#', onclick: (e: Event) => { e.preventDefault(); showForgot(user.value.trim()); } }, 'Forgot password?');
   const setMode = (m: typeof mode) => {
     mode = m; tL.classList.toggle('on', m === 'login'); tS.classList.toggle('on', m === 'signup');
     pass2.style.display = m === 'signup' ? '' : 'none';
     go.textContent = m === 'signup' ? 'Create account' : 'Log in';
     pass.autocomplete = m === 'signup' ? 'new-password' : 'current-password';
+    pass.placeholder = m === 'signup' ? 'Password (at least 8 characters)' : 'Password';
+    forgot.style.display = m === 'login' ? '' : 'none';
     err.textContent = '';
   };
   let busy = false;
@@ -107,7 +110,8 @@ function showAuth(msg = '') {
     if (busy) return;
     const u = user.value.trim(), p = pass.value;
     if (!/^[A-Za-z0-9_]{3,16}$/.test(u)) { err.textContent = 'Username must be 3-16 letters, numbers or _'; return; }
-    if (p.length < 6) { err.textContent = 'Password must be at least 6 characters'; return; }
+    if (mode === 'signup' && p.length < 8) { err.textContent = 'Password must be at least 8 characters'; return; }
+    if (mode === 'login' && !p) { err.textContent = 'Enter your password'; return; }
     if (mode === 'signup' && p !== pass2.value) { err.textContent = 'Passwords do not match'; return; }
     busy = true; go.setAttribute('disabled', ''); err.textContent = '';
     try {
@@ -123,14 +127,19 @@ function showAuth(msg = '') {
     i.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') submit(); });
     i.addEventListener('keyup', e => e.stopPropagation());
   }
+  const panel = h('div', { class: 'panel' });
   authEl = h('div', { class: 'auth' },
     h('div', { class: 'boot-logo' }, 'MECH', h('span', null, 'SIEGE'), h('em', null, 'JANS EDITION')),
     h('div', { class: 'tag' }, 'Build a robot outpost, command six battle robots, fly airships over the walls and raid players around the world, in 3D.'),
-    h('div', { class: 'panel' }, h('div', { class: 'tabs' }, tL, tS), user, pass, pass2, err, go,
-      h('p', { class: 'muted small', style: { marginBottom: 0 } }, 'Your account and progress are saved on the game server. Passwords are stored as salted hashes.')),
-    installButtons());
+    panel, installButtons());
+  const mainForm = [h('div', { class: 'tabs' }, tL, tS), user, pass, pass2, err, go, forgot,
+    h('p', { class: 'muted small', style: { marginBottom: 0 } }, 'Your account and progress are saved on the game server. Passwords are stored as salted hashes, and an account can be signed in on one device at a time.')];
+  const showMain = () => { panel.replaceChildren(...mainForm); setTimeout(() => user.focus(), 50); };
+  const showForgot = (login: string) => panel.replaceChildren(...forgotForm(login, showMain));
+  showMain();
   document.getElementById('ui')!.appendChild(authEl);
   setMode(mode);
+  err.textContent = msg; // setMode clears it
   setTimeout(() => user.focus(), 100);
 }
 
@@ -193,7 +202,8 @@ function bindSocket() {
   });
   sock.on('gems', (d: any) => { gemsArrived(d.gems, d.order); });
   sock.on('defended', (d: any) => { toast(`${d.attacker} attacked your outpost: ${'★'.repeat(d.stars)}${'☆'.repeat(3 - d.stars)} ${d.pct}%`, d.stars ? 'error' : 'good'); store.refresh().catch(() => {}); });
-  sock.on('connect_error', (e: any) => { if (String(e?.message) === 'unauthorized') sessionExpired(); });
+  sock.on('connect_error', (e: any) => { if (String(e?.message) === 'unauthorized') sessionExpired(e?.data?.message); });
+  sock.on('signed_out', (d: any) => doLogout(d?.message || 'Your account was signed in on another device.'));
   socketBound = true;
 }
 
@@ -255,7 +265,8 @@ function doLogout(msg = '') {
   hud.unmount();
   showAuth(msg);
 }
-function sessionExpired() { if (app.mode !== 'auth') doLogout('Your session expired. Please log in again.'); }
+function sessionExpired(msg?: string) { if (app.mode !== 'auth') doLogout(msg || 'Your session expired. Please log in again.'); }
+api.onUnauthorized = msg => sessionExpired(msg);
 
 battleView.onExit = () => goHome();
 battleView.onNext = () => battleCall('/battle/find');
@@ -273,6 +284,70 @@ window.addEventListener('keydown', e => {
   if (app.mode === 'village' && e.key === 'Enter' && village.placing) village.confirmPlace();
 });
 
+/** "Forgot password": email a 6-digit code to the account's confirmed email, then set a new password. */
+function forgotForm(prefill: string, back: () => void): HTMLElement[] {
+  const keys = (i: HTMLInputElement, enter: () => void) => {
+    i.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') enter(); });
+    i.addEventListener('keyup', e => e.stopPropagation());
+    return i;
+  };
+  const login = keys(h('input', { class: 'input', placeholder: 'Username or email', maxlength: 254, autocomplete: 'username', value: prefill }) as HTMLInputElement, () => send());
+  const code = keys(h('input', { class: 'input code', placeholder: '6-digit code', maxlength: 6, inputmode: 'numeric', autocomplete: 'one-time-code' }) as HTMLInputElement, () => reset());
+  const p1 = keys(h('input', { class: 'input', type: 'password', placeholder: 'New password (at least 8 characters)', maxlength: 100, autocomplete: 'new-password' }) as HTMLInputElement, () => reset());
+  const p2 = keys(h('input', { class: 'input', type: 'password', placeholder: 'Repeat new password', maxlength: 100, autocomplete: 'new-password' }) as HTMLInputElement, () => reset());
+  const info = h('p', { class: 'muted small' }, 'Enter your username or the email you confirmed in Settings. We will email you a code.');
+  const err = h('div', { class: 'err' });
+  const sendBtn = btn('Send code', () => send(), 'green'); sendBtn.style.width = '100%';
+  const resetBtn = btn('Reset password', () => reset(), 'green'); resetBtn.style.width = '100%';
+  const resend = h('a', { class: 'auth-link', href: '#', onclick: (e: Event) => { e.preventDefault(); send(); } }, 'Send a new code');
+  const step2 = h('div', { style: { display: 'none' } }, code, p1, p2);
+  let busy = false, wait = 0, timer = 0;
+  const cooldown = () => {
+    wait = 60; clearInterval(timer);
+    const tick = () => { resend.textContent = wait > 0 ? `Send a new code (${wait}s)` : 'Send a new code'; resend.classList.toggle('off', wait > 0); if (--wait < 0) clearInterval(timer); };
+    tick(); timer = window.setInterval(tick, 1000);
+  };
+  const send = async () => {
+    if (busy || wait > 0) return;
+    const l = login.value.trim();
+    if (l.length < 3) { err.textContent = 'Enter your username or email'; return; }
+    busy = true; err.textContent = ''; sendBtn.setAttribute('disabled', '');
+    try {
+      const r = await api.post('/password/forgot', { login: l });
+      info.textContent = r.message;
+      login.disabled = true;
+      step2.style.display = ''; sendBtn.style.display = 'none'; resetBtn.style.display = ''; resend.style.display = '';
+      cooldown();
+      setTimeout(() => code.focus(), 50);
+    } catch (e: any) { err.textContent = e.message; audio.play('error'); }
+    finally { busy = false; sendBtn.removeAttribute('disabled'); }
+  };
+  const reset = async () => {
+    if (busy || step2.style.display === 'none') return;
+    const c = code.value.trim();
+    if (!/^\d{6}$/.test(c)) { err.textContent = 'Enter the 6-digit code from the email'; return; }
+    if (p1.value.length < 8) { err.textContent = 'Password must be at least 8 characters'; return; }
+    if (p1.value !== p2.value) { err.textContent = 'Passwords do not match'; return; }
+    busy = true; err.textContent = ''; resetBtn.setAttribute('disabled', '');
+    try {
+      const r = await api.post('/password/reset', { login: login.value.trim(), code: c, password: p1.value });
+      clearInterval(timer);
+      api.setToken(r.token);
+      localStorage.setItem('ms.hasAccount', '1');
+      audio.unlock(); audio.play('win');
+      toast('Password changed. You are signed in.', 'good');
+      enterGame(r);
+    } catch (e: any) { err.textContent = e.message; audio.play('error'); }
+    finally { busy = false; resetBtn.removeAttribute('disabled'); }
+  };
+  resetBtn.style.display = 'none'; resend.style.display = 'none';
+  const backLink = h('a', { class: 'auth-link', href: '#', onclick: (e: Event) => { e.preventDefault(); clearInterval(timer); back(); } }, '← Back to log in');
+  setTimeout(() => login.focus(), 50);
+  return [h('div', { class: 'auth-title' }, 'Reset password'), info, login, step2, err, sendBtn, resetBtn,
+    h('div', { class: 'row between' }, backLink, resend),
+    h('p', { class: 'muted small', style: { marginBottom: 0 } }, 'No email on your account? Log in on the device you play on and add one in Settings → Account security.')];
+}
+
 // ------------------------------------------------------------ boot
 (async () => {
   progress(70, 'Connecting to the command network…');
@@ -284,8 +359,8 @@ window.addEventListener('keydown', e => {
       hideBoot();
       return;
     } catch (e) {
-      if (e instanceof ApiError && e.status === 401) api.setToken('');
-      else { progress(100); showAuth((e as Error).message); hideBoot(); return; }
+      if (e instanceof ApiError && e.status === 401) { api.setToken(''); progress(100); showAuth(e.message === 'Please log in again' ? '' : e.message); hideBoot(); return; }
+      progress(100); showAuth((e as Error).message); hideBoot(); return;
     }
   }
   progress(100);

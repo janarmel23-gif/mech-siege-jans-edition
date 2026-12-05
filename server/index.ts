@@ -9,7 +9,9 @@ import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
 import { Server } from 'socket.io';
 import { makeStore } from './store.ts';
-import { Game, HttpError } from './game.ts';
+import { Game, HttpError, tokenHash } from './game.ts';
+import { makeMailer } from './mailer.ts';
+import { Recovery } from './recovery.ts';
 import { Payments } from './payments.ts';
 
 try { if (fs.existsSync('.env')) process.loadEnvFile('.env'); } catch { /* ignore */ }
@@ -26,14 +28,39 @@ console.log(`[mech-siege] storage: ${store.backend.name}`);
 const payments = new Payments(store, game);
 console.log(`[mech-siege] gem purchases: ${payments.enabled ? (payments.testMode ? 'PayMongo TEST mode' : 'PayMongo LIVE') : 'off (set PAYMONGO_SECRET_KEY)'}`);
 
+const recovery = new Recovery(store, game, makeMailer());
+console.log(`[mech-siege] email codes: ${recovery.mailer.name}`);
+if (process.env.RENDER && process.env.DEV_RICH === '1') console.warn('[mech-siege] WARNING: DEV_RICH is on in production: every new account starts rich. Remove it unless you mean it.');
+
 const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
 // keep the exact bytes too: PayMongo signs the raw webhook body
 app.use(express.json({ limit: '1mb', verify: (req, _res, buf) => { (req as any).rawBody = buf; } }));
+// ---- simple per-network request limit, so one client can't flood the server
+const hits = new Map<string, { n: number; reset: number }>();
+setInterval(() => { const now = Date.now(); for (const [k, v] of hits) if (v.reset < now) hits.delete(k); }, 60e3).unref();
+app.use('/api', (req, res, next) => {
+  if (req.path === '/pay/webhook') return next();
+  const ip = req.ip || 'unknown', now = Date.now();
+  const h = hits.get(ip);
+  if (!h || h.reset < now) hits.set(ip, { n: 1, reset: now + 60e3 });
+  else if (++h.n > 300) return res.status(429).json({ error: 'Too many requests. Slow down a little.' });
+  next();
+});
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'same-origin');
+  // security headers: no framing (clickjacking), HTTPS only, only our own scripts
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+  if (req.secure) res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  res.setHeader('Content-Security-Policy', [
+    "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "img-src 'self' data: blob:",
+    "font-src 'self' data:", "connect-src 'self' https: wss:", "worker-src 'self' blob:", "media-src 'self' data: blob:",
+    "object-src 'none'", "base-uri 'self'", "form-action 'self'", "frame-ancestors 'none'",
+  ].join('; '));
   const o = req.headers.origin;
   if (o && ORIGINS.includes(o)) {
     res.setHeader('Access-Control-Allow-Origin', o);
@@ -62,7 +89,12 @@ const route = (fn: H, authed = true) => async (req: Request, res: Response, _n: 
 };
 
 app.get('/api/health', (_q, r) => r.json({ ok: true, storage: store.backend.name, time: Date.now() }));
-app.post('/api/signup', route(r => game.signup(r.body.username, r.body.password), false));
+app.post('/api/signup', route(r => game.signup(r.body.username, r.body.password, r.ip || ''), false));
+app.post('/api/password/forgot', route(r => recovery.forgot(r.body.login, r.ip || ''), false));
+app.post('/api/password/reset', route(r => recovery.reset(r.body.login, r.body.code, r.body.password), false));
+app.post('/api/account/password', route(r => game.changePassword(r.uid, r.body.current, r.body.password)));
+app.post('/api/account/email', route(r => recovery.startEmail(r.uid, r.body.email, r.ip || '')));
+app.post('/api/account/email/confirm', route(r => recovery.confirmEmail(r.uid, r.body.code)));
 app.post('/api/login', route(r => game.login(r.body.username, r.body.password, r.ip || ''), false));
 app.post('/api/logout', route(r => { game.logout(r.token); return { ok: true }; }));
 app.get('/api/me', route(r => game.me(r.uid)));
@@ -126,8 +158,12 @@ const notifyFriends = (uid: string, online: boolean) => {
   for (const f of game.friendIds(uid)) io.to(`user:${f}`).emit('presence', { id: uid, online });
 };
 io.use((socket, next) => {
-  try { (socket.data as any).uid = game.auth(socket.handshake.auth?.token); next(); }
-  catch { next(new Error('unauthorized')); }
+  try {
+    const token = String(socket.handshake.auth?.token ?? '');
+    (socket.data as any).uid = game.auth(token);
+    (socket.data as any).th = tokenHash(token);
+    next();
+  } catch (e: any) { next(Object.assign(new Error('unauthorized'), { data: { message: e?.message } })); }
 });
 io.on('connection', socket => {
   const uid: string = (socket.data as any).uid;
@@ -153,6 +189,14 @@ io.on('connection', socket => {
 });
 game.onChat = m => io.to(m.channel).emit('chat:msg', m);
 game.onUserEvent = (uid, ev, data) => io.to(`user:${uid}`).emit(ev, data);
+// one device per account: when the account signs in somewhere else, sign this device out right away
+game.onSignedOut = async (uid, keep) => {
+  for (const sock of await io.in(`user:${uid}`).fetchSockets()) {
+    if ((sock.data as any).th === keep) continue;
+    sock.emit('signed_out', { message: 'Your account was signed in on another device.' });
+    sock.disconnect(true);
+  }
+};
 
 const shutdown = async () => { console.log('[mech-siege] saving...'); await store.flush(); process.exit(0); };
 process.on('SIGINT', shutdown);

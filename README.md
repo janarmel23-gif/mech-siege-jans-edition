@@ -151,6 +151,24 @@ $env:DEV_RICH='1'; npm start
 
 Passwords are hashed with scrypt. Only the hash and salt are stored, never the password.
 
+## Account security
+
+- **One device at a time.** Logging in on a new device signs the old one out at once, with a message telling the player why.
+- **Sign-ins last 30 days.** Only a SHA-256 fingerprint of each session token is saved in the database, so a leaked sheet cannot be used to log in.
+- **Password rules** for new passwords: 8-100 characters, not the username, not a common password.
+- **Brute-force limits:** 5 wrong passwords per name and network locks that pair for 10 minutes, 20 per account for 15 minutes; 5 new accounts per network per hour; 300 API requests per minute per network.
+- **Forgot password with an emailed code.** Players add an email in *Profile → Settings → Account security* and confirm it with a 6-digit code. If they forget their password, *Forgot password?* on the log-in screen emails a code to that address; the code plus a new password signs them in and signs out every other device. Codes expire after 10 minutes, allow 5 tries and work once. The answer is the same whether or not an account exists.
+- **Browser security headers:** Content-Security-Policy, X-Frame-Options, HSTS (on HTTPS), Permissions-Policy and Cross-Origin-Opener-Policy.
+
+### Email setup (Brevo, free: 300 emails a day)
+
+1. Make a free account at brevo.com.
+2. Under *Senders, domains & dedicated IPs → Senders*, add and verify the address the codes come from (for example a Gmail address you own).
+3. Under *SMTP & API → API keys*, create a key.
+4. On the server set `BREVO_API_KEY` to that key and `MAIL_FROM` to the verified address, then restart.
+
+Without them, a local dev server prints codes in its log, and a server on Render answers that email is not set up yet.
+
 > **Never commit `.env` or the service-account JSON file.** Both are already listed in `.gitignore`.
 
 ---
@@ -219,6 +237,7 @@ scripts/   dev runner and tests
 | `PORT` | Server port (default `3001`) |
 | `GOOGLE_SHEET_ID`, `GOOGLE_SERVICE_ACCOUNT_EMAIL`, `GOOGLE_PRIVATE_KEY` | Google Sheets storage. Leave empty to use `data/db.json` |
 | `PAYMONGO_SECRET_KEY`, `PAYMONGO_WEBHOOK_SECRET` | Turn on real-money gem packs through PayMongo (test keys `sk_test_...` first). Optional `PAYMONGO_METHODS`, e.g. `gcash,paymaya,card,qrph` |
+| `BREVO_API_KEY`, `MAIL_FROM` | Send email codes (confirm email, forgot password) through Brevo. Optional `MAIL_FROM_NAME` (default "Mech Siege") |
 | `TESTER_USERS` | Comma-separated usernames whose resources and gems are refilled on every request, for testing |
 | `CORS_ORIGINS` | Comma-separated list of other sites allowed to use the API |
 | `DEV_RICH` | `1` makes new accounts start with lots of resources (testing only) |

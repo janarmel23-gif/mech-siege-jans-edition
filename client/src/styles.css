@@ -383,3 +383,15 @@ i.res.fly-icon { width: 20px; height: 20px; margin: 0; }
 @keyframes shakeX { 20%, 60% { transform: translateX(-6px); } 40%, 80% { transform: translateX(6px); } }
 .trait { margin: 6px 0; padding: 6px 10px; border-radius: 8px; background: rgba(255, 210, 63, .1); border: 1px solid rgba(255, 210, 63, .4); color: #ffe9a8; font-size: 13px; }
 @media (prefers-reduced-motion: reduce) { .card, .modal, .ability-banner, .bump { animation: none !important; } }
+
+/* ---- account: forgot password and account security */
+.auth-link { display: inline-block; margin-top: 10px; color: #9fd0ff; font-size: 13px; text-decoration: none; cursor: pointer; }
+.auth-link:hover { text-decoration: underline; }
+.auth-link.off { color: #7d8794; pointer-events: none; }
+.auth-title { font-family: 'Russo One', sans-serif; font-size: 20px; color: var(--brass); margin-bottom: 4px; }
+.input.code { letter-spacing: 6px; font-size: 20px; text-align: center; font-weight: bold; }
+.sec-box { border: 2px solid var(--edge); border-radius: 12px; padding: 10px 12px; margin-top: 10px; background: rgba(0,0,0,.18); }
+.sec-box h4 { margin: 0 0 6px; }
+.sec-box .input { margin: 4px 0; }
+.sec-box .ok { color: #8fe08a; }
+.sec-box .warn { color: #ffcf6e; }

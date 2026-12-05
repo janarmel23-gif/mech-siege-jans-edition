@@ -31,12 +31,34 @@ function cleanText(t: string) {
   return s;
 }
 const newId = () => crypto.randomBytes(9).toString('base64url');
+
+// ---- sessions: only a SHA-256 fingerprint of each token is kept, in memory and in the database
+export const tokenHash = (t: string) => 'h:' + crypto.createHash('sha256').update(t).digest('hex');
+interface Sess { h: string; at: number }
+const DAY_MS = 86_400_000;
+const SESSION_MS = 30 * DAY_MS; // sign-ins last 30 days
+
+// ---- password rules for new passwords (old accounts can still log in with what they have)
+const COMMON_PASSWORDS = new Set(['password', 'password1', 'password123', '12345678', '123456789', '1234567890', '87654321', '11111111', '00000000',
+  'qwertyui', 'qwerty123', 'qwertyuiop', 'abcdefgh', 'abcd1234', 'iloveyou', 'asdfghjk', 'letmein1', 'welcome1', 'mechsiege', 'mech siege']);
+export function checkPassword(pw: string, username: string) {
+  if (pw.length < 8 || pw.length > 100) throw bad('Password must be 8-100 characters');
+  const low = pw.toLowerCase();
+  if (low === username.toLowerCase()) throw bad("Your password can't be your username");
+  if (COMMON_PASSWORDS.has(low) || new Set(pw).size <= 2) throw bad('That password is too easy to guess. Try a longer or less common one.');
+}
 const ALLIANCE_FEE = 2500; // fits in a Command Core 2 gold vault
 
 export class Game {
   store: Store;
   states = new Map<string, PlayerState>();
-  tokens = new Map<string, string>();
+  sessions = new Map<string, { id: string; at: number }>();
+  /** Tokens signed out because the account signed in elsewhere (kept a week to explain why). */
+  revoked = new Map<string, number>();
+  accountFails = new Map<string, { n: number; until: number }>();
+  signupRate = new Map<string, number[]>();
+  /** Called when a new sign-in signs out the account's other device (keep = the new session). */
+  onSignedOut: (userId: string, keep: string) => void = () => {};
   nameIdx = new Map<string, string>();
   pending = new Map<string, Pending>();
   online = new Map<string, number>();
@@ -63,9 +85,15 @@ export class Game {
 
   async init() {
     await this.store.init();
+    const now = Date.now();
     for (const a of this.store.accounts.all()) {
       this.nameIdx.set(String(a.username).toLowerCase(), a.id);
-      for (const t of a.tokens ?? []) this.tokens.set(t, a.id);
+      // Sessions saved before tokens were hashed are hashed now, so the database never holds a usable token.
+      const raw: any[] = Array.isArray(a.tokens) ? a.tokens : [];
+      const list: Sess[] = raw.map(t => typeof t === 'string' ? { h: tokenHash(t), at: Number(a.created) || now } : t).filter(t => t && typeof t.h === 'string');
+      const keep = list.filter(t => now - t.at < SESSION_MS).slice(-1); // one device per account
+      for (const t of keep) this.sessions.set(t.h, { id: a.id, at: t.at });
+      if (raw.some(t => typeof t === 'string') || keep.length !== raw.length) { a.tokens = keep; this.store.accounts.set(a); }
     }
     for (const p of this.store.players.all()) if (p.state) this.states.set(p.id, p.state);
     const msgs = this.store.chat.all().sort((a, b) => a.time - b.time);
@@ -75,68 +103,110 @@ export class Game {
   cleanup() {
     const now = Date.now();
     for (const [k, p] of this.pending) if (now - p.created > 15 * 60000) this.pending.delete(k);
+    for (const [h, at] of this.revoked) if (now - at > 7 * DAY_MS) this.revoked.delete(h);
+    for (const m of [this.loginFails, this.accountFails]) for (const [k, f] of m) if (f.until < now) m.delete(k);
+    for (const [k, list] of this.signupRate) { const live = list.filter(t => now - t < 3600e3); if (live.length) this.signupRate.set(k, live); else this.signupRate.delete(k); }
   }
 
   // ---------------------------------------------------------------- accounts
-  async signup(username: string, password: string) {
+  async signup(username: string, password: string, ip = '') {
     username = String(username ?? '').trim();
     if (!/^[A-Za-z0-9_ ]{3,16}$/.test(username)) throw bad('Username must be 3-16 letters, numbers, spaces or _');
-    if (String(password ?? '').length < 6 || String(password).length > 100) throw bad('Password must be at least 6 characters');
+    checkPassword(String(password ?? ''), username);
     if (this.nameIdx.has(username.toLowerCase())) throw bad('That username is taken');
+    if (ip) {
+      const now = Date.now(), list = (this.signupRate.get(ip) ?? []).filter(t => now - t < 3600e3);
+      if (list.length >= 5) throw new HttpError(429, 'Too many new accounts from your network. Try again later.');
+      list.push(now); this.signupRate.set(ip, list);
+    }
     const id = newId();
     const salt = crypto.randomBytes(16).toString('hex');
     const hash = (await scryptAsync(password, salt)).toString('hex');
-    const token = crypto.randomBytes(32).toString('hex');
     const now = Date.now();
-    this.store.accounts.set({ id, username, hash, salt, tokens: [token], created: now });
+    const acc: Row = { id, username, hash, salt, tokens: [], created: now, email: '', emailOk: 0 };
     this.nameIdx.set(username.toLowerCase(), id);
-    this.tokens.set(token, id);
     const st = newPlayer(username, now, this.rich);
     this.states.set(id, st);
     this.store.players.set({ id, username, core: 1, trophies: 0, xpLevel: 1, alliance: '', lastActive: now, friends: [], reqs: [], state: st });
+    const token = this.issueSession(acc);
     return { token, ...this.me(id) };
   }
 
   async login(username: string, password: string, ip: string) {
-    const key = `${ip}|${String(username).toLowerCase()}`;
-    const f = this.loginFails.get(key);
-    if (f && f.n >= 5 && f.until > Date.now()) throw new HttpError(429, 'Too many attempts. Try again in a few minutes.');
-    const id = this.nameIdx.get(String(username ?? '').trim().toLowerCase());
+    const name = String(username ?? '').trim().toLowerCase();
+    const key = `${ip}|${name}`;
+    const now = Date.now();
+    const f = this.loginFails.get(key), af = this.accountFails.get(name);
+    if ((f && f.n >= 5 && f.until > now) || (af && af.n >= 20 && af.until > now)) throw new HttpError(429, 'Too many attempts. Try again in a few minutes.');
+    const id = this.nameIdx.get(name);
     const acc = id ? this.store.accounts.get(id) : undefined;
-    let ok = false;
-    if (acc) {
-      const h = await scryptAsync(String(password ?? ''), acc.salt);
-      const stored = Buffer.from(acc.hash, 'hex');
-      ok = stored.length === h.length && crypto.timingSafeEqual(stored, h);
-    } else await scryptAsync('x', 'timing-pad');
+    const ok = acc ? await this.passwordMatches(acc, String(password ?? '')) : (await scryptAsync('x', 'timing-pad'), false);
     if (!ok || !acc) {
-      const cur = f && f.until > Date.now() ? f : { n: 0, until: 0 };
-      this.loginFails.set(key, { n: cur.n + 1, until: Date.now() + 10 * 60000 });
+      const cur = f && f.until > now ? f : { n: 0, until: 0 };
+      this.loginFails.set(key, { n: cur.n + 1, until: now + 10 * 60000 });
+      const acur = af && af.until > now ? af : { n: 0, until: 0 };
+      this.accountFails.set(name, { n: acur.n + 1, until: now + 15 * 60000 });
       throw new HttpError(401, 'Wrong username or password');
     }
     this.loginFails.delete(key);
-    const token = crypto.randomBytes(32).toString('hex');
-    const tokens = [...(acc.tokens ?? []), token].slice(-5);
-    for (const t of acc.tokens ?? []) if (!tokens.includes(t)) this.tokens.delete(t);
-    acc.tokens = tokens;
-    this.store.accounts.set(acc);
-    this.tokens.set(token, acc.id);
+    this.accountFails.delete(name);
+    const token = this.issueSession(acc);
     this.loginBookkeeping(acc.id);
     return { token, ...this.me(acc.id) };
   }
 
-  logout(token: string) {
-    const id = this.tokens.get(token);
-    if (!id) return;
-    this.tokens.delete(token);
+  async passwordMatches(acc: Row, password: string) {
+    const h = await scryptAsync(password, acc.salt);
+    const stored = Buffer.from(acc.hash, 'hex');
+    return stored.length === h.length && crypto.timingSafeEqual(stored, h);
+  }
+  /** Set a new password (already checked by the caller). */
+  async setPassword(acc: Row, password: string) {
+    checkPassword(password, String(acc.username));
+    acc.salt = crypto.randomBytes(16).toString('hex');
+    acc.hash = (await scryptAsync(password, acc.salt)).toString('hex');
+    this.store.accounts.set(acc);
+  }
+  async changePassword(id: string, current: string, next: string) {
     const acc = this.store.accounts.get(id);
-    if (acc) { acc.tokens = (acc.tokens ?? []).filter((t: string) => t !== token); this.store.accounts.set(acc); }
+    if (!acc) throw new HttpError(401, 'Please log in again');
+    if (!(await this.passwordMatches(acc, String(current ?? '')))) throw bad('Your current password is wrong');
+    if (String(next ?? '') === String(current ?? '')) throw bad('Pick a password you have not used here');
+    await this.setPassword(acc, String(next ?? ''));
+    return { ok: true };
+  }
+
+  /** Start the account's only session: any other device is signed out. Returns the token (never stored). */
+  issueSession(acc: Row) {
+    const token = crypto.randomBytes(32).toString('hex');
+    const h = tokenHash(token), at = Date.now();
+    const old: Sess[] = Array.isArray(acc.tokens) ? acc.tokens.filter((t: any) => t && typeof t.h === 'string') : [];
+    for (const t of old) { this.sessions.delete(t.h); this.revoked.set(t.h, at); }
+    acc.tokens = [{ h, at }];
+    this.store.accounts.set(acc);
+    this.sessions.set(h, { id: acc.id, at });
+    if (old.length) this.onSignedOut(acc.id, h);
+    return token;
+  }
+
+  logout(token: string) {
+    const h = tokenHash(String(token ?? ''));
+    const s = this.sessions.get(h);
+    if (!s) return;
+    this.sessions.delete(h);
+    const acc = this.store.accounts.get(s.id);
+    if (acc) { acc.tokens = (acc.tokens ?? []).filter((t: any) => t?.h !== h); this.store.accounts.set(acc); }
   }
 
   auth(token: string | undefined): string {
-    const id = token ? this.tokens.get(token) : undefined;
-    if (!id || !this.states.has(id)) throw new HttpError(401, 'Please log in again');
-    return id;
+    const h = token ? tokenHash(String(token)) : '';
+    const s = h ? this.sessions.get(h) : undefined;
+    if (s && Date.now() - s.at > SESSION_MS) { this.sessions.delete(h); throw new HttpError(401, 'Your session expired. Please log in again.'); }
+    if (!s || !this.states.has(s.id)) {
+      if (h && this.revoked.has(h)) throw new HttpError(401, 'Your account was signed in on another device. Log in again to play here.');
+      throw new HttpError(401, 'Please log in again');
+    }
+    return s.id;
   }
 
   /** Legend-style inactivity: Apex players inactive for 4 weeks drop one tier. */
@@ -174,7 +244,9 @@ export class Game {
   }
   me(id: string) {
     const s = this.state(id);
-    return { userId: id, state: s, serverNow: Date.now(), alliance: s.alliance ? this.allianceInfo(s.alliance) : null };
+    const acc = this.store.accounts.get(id);
+    return { userId: id, state: s, serverNow: Date.now(), alliance: s.alliance ? this.allianceInfo(s.alliance) : null,
+      account: { email: String(acc?.email ?? ''), emailOk: !!acc?.emailOk } };
   }
 
   action(id: string, a: Action) {

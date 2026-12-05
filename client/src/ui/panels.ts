@@ -45,10 +45,16 @@ function live(title: string, render: (tab: number) => any, opts: { wide?: boolea
   const draw = () => {
     if (!m.el.isConnected) { unsub(); return; }
     const top = m.body.scrollTop;
+    const fa = document.activeElement as HTMLInputElement | null;
+    const sel = fa && m.body.contains(fa) && typeof fa.selectionStart === 'number' ? [fa.selectionStart, fa.selectionEnd] as const : null;
     m.body.innerHTML = '';
     const r = render(tab);
     (Array.isArray(r) ? r : [r]).forEach((x: any) => x && m.body.appendChild(typeof x === 'object' ? x : document.createTextNode(String(x))));
     m.body.scrollTop = top;
+    if (fa && fa !== document.activeElement && fa.isConnected && m.body.contains(fa)) {
+      fa.focus({ preventScroll: true });
+      try { if (sel) fa.setSelectionRange(sel[0], sel[1]); } catch { /* not a text field */ }
+    }
   };
   m = modal(title, null, { wide: opts.wide, onClose: () => unsub() });
   if (opts.tabs) {
@@ -499,6 +505,7 @@ export function openArmy() {
 
 // ============================================================ PROFILE & SETTINGS
 export function openProfile() {
+  const security = accountSecurity(); // built once so typed text survives redraws
   live('Profile', (tab: number) => {
     const s = S();
     if (tab === 0) {
@@ -525,6 +532,7 @@ export function openProfile() {
       const sel = h('select', { class: 'input', onchange: (e: any) => localStorage.setItem('ms.lang', e.target.value) }, ['en', 'es', 'fr', 'de', 'pt', 'it', 'ja', 'ko', 'zh', 'ru', 'tr', 'ar', 'hi', 'id', 'vi', 'th', 'pl', 'nl', 'tl'].map(l => h('option', { value: l, selected: l === lang }, l.toUpperCase())));
       out.push(h('h3', null, 'Chat translation'), h('p', { class: 'muted small' }, 'Chat messages are translated on your device (Chrome built-in AI). Nothing is sent to a server.'), sel);
       out.push(h('h3', null, 'Controls'), h('p', { class: 'muted small' }, 'Drag to pan · scroll or pinch to zoom · right-drag or Q/E to rotate · WASD to move · hold on the battlefield to keep deploying.'));
+      out.push(h('h3', null, 'Account security'), security);
       out.push(h('div', { class: 'row end' }, btn('Log out', async () => { if (await confirmBox('Log out of Mech Siege: Jans Edition?', 'Log out')) { closeAllModals(); app.logout(); } }, 'red')));
       return out;
     }
@@ -550,6 +558,76 @@ export function openProfile() {
     }
     return out;
   }, { tabs: ['Profile', 'Settings', 'Layouts'] });
+}
+
+/** Settings → Account security: a confirmed email (for password reset codes) and changing the password. */
+function accountSecurity(): HTMLElement {
+  const box = h('div');
+  const field = (placeholder: string, type = 'text', extra: Record<string, any> = {}) => {
+    const i = h('input', { class: 'input', type, placeholder, maxlength: 100, ...extra }) as HTMLInputElement;
+    i.addEventListener('keydown', e => e.stopPropagation()); i.addEventListener('keyup', e => e.stopPropagation());
+    return i;
+  };
+  const mask = (e: string) => { const [u, d] = e.split('@'); return d ? `${u.slice(0, 2)}${'•'.repeat(Math.max(1, u.length - 2))}@${d}` : e; };
+  const run = async (b: HTMLElement, err: HTMLElement, fn: () => Promise<void>) => {
+    if (b.hasAttribute('disabled')) return;
+    b.setAttribute('disabled', ''); err.textContent = '';
+    try { await fn(); } catch (e: any) { err.textContent = e.message; audio.play('error'); }
+    finally { b.removeAttribute('disabled'); }
+  };
+
+  // ---- email
+  const emailBox = h('div', { class: 'sec-box' });
+  let editing = false, sentTo = '';
+  const email = field('you@example.com', 'email', { maxlength: 254, autocomplete: 'email' });
+  const code = field('6-digit code', 'text', { maxlength: 6, inputmode: 'numeric', autocomplete: 'one-time-code', class: 'input code' });
+  const drawEmail = () => {
+    const a = store.account, err = h('div', { class: 'err' });
+    const kids: any[] = [h('h4', null, '✉️ Email for password reset')];
+    if (a.emailOk && !editing) {
+      kids.push(h('p', { class: 'small ok' }, `✓ Confirmed: ${mask(a.email)}`),
+        h('p', { class: 'muted small' }, 'If you forget your password, tap "Forgot password?" on the log-in screen and we will email a code here.'),
+        h('div', { class: 'row end' }, btn('Change email', () => { editing = true; sentTo = ''; drawEmail(); }, 'blue small')));
+    } else if (!sentTo) {
+      if (!a.emailOk) kids.push(h('p', { class: 'small warn' }, 'No email yet. Add one so you can get back in if you forget your password.'));
+      const send = btn('Send code', () => run(send, err, async () => {
+        const r = await api.post('/account/email', { email: email.value.trim() });
+        sentTo = r.sentTo; code.value = ''; drawEmail(); setTimeout(() => code.focus(), 30);
+      }), 'green small');
+      email.onkeydown = e => { if (e.key === 'Enter') send.click(); };
+      kids.push(email, err, h('div', { class: 'row end' }, editing ? btn('Cancel', () => { editing = false; drawEmail(); }, 'grey small') : null, send));
+    } else {
+      const ok = btn('Confirm', () => run(ok, err, async () => {
+        const r = await api.post('/account/email/confirm', { code: code.value.trim() });
+        store.account = { email: r.email, emailOk: true }; editing = false; sentTo = '';
+        toast('Email confirmed', 'good'); drawEmail();
+      }), 'green small');
+      code.onkeydown = e => { if (e.key === 'Enter') ok.click(); };
+      kids.push(h('p', { class: 'small' }, `We sent a 6-digit code to ${sentTo}. It expires in 10 minutes. Check your spam folder too.`), code, err,
+        h('div', { class: 'row end' }, btn('Use another email', () => { sentTo = ''; drawEmail(); }, 'grey small'), ok));
+    }
+    emailBox.replaceChildren(...kids.filter(Boolean));
+  };
+
+  // ---- password
+  const pwBox = h('div', { class: 'sec-box' });
+  const cur = field('Current password', 'password', { autocomplete: 'current-password' });
+  const p1 = field('New password (at least 8 characters)', 'password', { autocomplete: 'new-password' });
+  const p2 = field('Repeat new password', 'password', { autocomplete: 'new-password' });
+  const pwErr = h('div', { class: 'err' });
+  const change = btn('Change password', () => run(change, pwErr, async () => {
+    if (p1.value.length < 8) throw new Error('Password must be at least 8 characters');
+    if (p1.value !== p2.value) throw new Error('New passwords do not match');
+    await api.post('/account/password', { current: cur.value, password: p1.value });
+    cur.value = p1.value = p2.value = '';
+    toast('Password changed', 'good');
+  }), 'green small');
+  pwBox.append(h('h4', null, '🔑 Change password'), cur, p1, p2, pwErr, h('div', { class: 'row end' }, change));
+
+  drawEmail();
+  box.append(emailBox, pwBox,
+    h('p', { class: 'muted small' }, '🔒 Your account can be signed in on one device at a time. Logging in somewhere else signs this device out, and resetting your password signs out every device.'));
+  return box;
 }
 
 // ============================================================ INVENTORY & SHOP

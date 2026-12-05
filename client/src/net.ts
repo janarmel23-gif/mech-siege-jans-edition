@@ -12,6 +12,8 @@ export class ApiError extends Error { status: number; constructor(s: number, m: 
 
 export const api = {
   token: localStorage.getItem('ms.token') || '',
+  /** Called when the server says this sign-in is no longer valid (expired, or used on another device). */
+  onUnauthorized: (_msg: string) => {},
   async call<T = any>(method: 'GET' | 'POST', path: string, body?: any): Promise<T> {
     const res = await fetch(BASE + '/api' + path, {
       method, headers: { 'Content-Type': 'application/json', ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}) },
@@ -19,7 +21,11 @@ export const api = {
     }).catch(() => { throw new ApiError(0, 'Cannot reach the game server'); });
     let data: any = null;
     try { data = await res.json(); } catch { /* empty */ }
-    if (!res.ok) throw new ApiError(res.status, data?.error || `Request failed (${res.status})`);
+    if (!res.ok) {
+      const msg = data?.error || `Request failed (${res.status})`;
+      if (res.status === 401 && this.token && !/^\/(login|signup|password\/)/.test(path)) api.onUnauthorized(msg);
+      throw new ApiError(res.status, msg);
+    }
     return data as T;
   },
   get<T = any>(p: string): Promise<T> { return api.call('GET', p) as Promise<T>; },
@@ -34,6 +40,7 @@ export class GameStore {
   userId = '';
   offset = 0;
   alliance: any = null;
+  account = { email: '', emailOk: false };
   socket: Socket | null = null;
   private listeners = new Set<Listener>();
   private chain: Promise<any> = Promise.resolve();
@@ -45,7 +52,8 @@ export class GameStore {
   on(fn: Listener) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
   emit() { for (const l of this.listeners) l(); }
 
-  load(d: { userId: string; state: PlayerState; serverNow: number; alliance?: any }) {
+  load(d: { userId: string; state: PlayerState; serverNow: number; alliance?: any; account?: { email: string; emailOk: boolean } }) {
+    if (d.account) this.account = d.account;
     this.userId = d.userId;
     this.offset = d.serverNow - Date.now();
     this.state = d.state;

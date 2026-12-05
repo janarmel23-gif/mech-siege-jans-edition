@@ -23,7 +23,7 @@ export class Table {
 }
 
 export const TABLES: TableDef[] = [
-  { name: 'Accounts', cols: [['id', 's'], ['username', 's'], ['hash', 's'], ['salt', 's'], ['tokens', 'j'], ['created', 'n']] },
+  { name: 'Accounts', cols: [['id', 's'], ['username', 's'], ['hash', 's'], ['salt', 's'], ['tokens', 'j'], ['created', 'n'], ['email', 's'], ['emailOk', 'n']] },
   { name: 'Players', cols: [['id', 's'], ['username', 's'], ['core', 'n'], ['trophies', 'n'], ['xpLevel', 'n'], ['alliance', 's'], ['lastActive', 'n'], ['friends', 'j'], ['reqs', 'j'], ['state', 'j']] },
   { name: 'Battles', cols: [['id', 's'], ['time', 'n'], ['kind', 's'], ['attacker', 's'], ['attackerName', 's'], ['defender', 's'], ['defenderName', 's'], ['stars', 'n'], ['pct', 'n'], ['trophies', 'n'], ['loot', 'j'], ['replay', 'j']] },
   { name: 'Chat', cols: [['id', 's'], ['time', 'n'], ['channel', 's'], ['from', 's'], ['fromName', 's'], ['text', 's'], ['kind', 's'], ['payload', 'j']] },
@@ -112,9 +112,14 @@ export class SheetsBackend implements Backend {
     }
     for (const t of tables) {
       const last = this.colLetter(t.def.cols.length - 1);
-      const data = await this.req('GET', `/values/${encodeURIComponent(`${t.def.name}!A2:${last}`)}?valueRenderOption=UNFORMATTED_VALUE`);
+      const data = await this.req('GET', `/values/${encodeURIComponent(`${t.def.name}!A1:${last}`)}?valueRenderOption=UNFORMATTED_VALUE`);
+      const [header = [], ...rows] = (data.values ?? []) as any[][];
+      // columns added in a newer version get their titles written into the header row
+      if (t.def.cols.some(([c], i) => header[i] !== c)) {
+        await this.req('PUT', `/values/${encodeURIComponent(`${t.def.name}!A1:${last}1`)}?valueInputOption=RAW`, { values: [t.def.cols.map(c => c[0])] });
+      }
       const idx = new Map<string, number>();
-      (data.values ?? []).forEach((vals: any[], i: number) => {
+      rows.forEach((vals: any[], i: number) => {
         if (!vals[0]) return;
         const r = decode(vals, t.def);
         t.rows.set(r.id, r);
