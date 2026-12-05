@@ -1,0 +1,9 @@
+node_modules/
+dist/
+data/
+.env
+*.local
+service-account*.json
+credentials*.json
+npm-debug.log*
+.DS_Store
