@@ -124,6 +124,15 @@ await game2.init();
 check('data survives a restart', game2.state(A).alliance === aid && game2.auth(relog.token) === A && game2.store.battles.all().length >= 2);
 check('Rocket Spire is merge-only', !!BUILDINGS.rocketSpire.mergeOnly);
 
+// ---------------------------------------------------------------- tester accounts
+game2.testers = new Set(['bravo_bot']);
+const tb = game2.state(B), ta = game2.state(A);
+check('tester gets gems and full storages', tb.res.gems >= 9_999_999 && tb.res.alloy >= 999_999 && tb.res.gold > 0 && tb.res.gold >= ta.res.gold);
+check('non-tester is not refilled', ta.res.gems < 9_999_999);
+const gemsBefore = tb.res.gems;
+tb.res.gems = 5;
+check('tester refills after spending', game2.state(B).res.gems === gemsBefore);
+
 fs.rmSync(dir, { recursive: true, force: true });
 console.log(fails ? `\n${fails} check(s) FAILED` : '\nAll server checks passed');
 process.exit(fails ? 1 : 0);

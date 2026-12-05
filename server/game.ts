@@ -46,8 +46,20 @@ export class Game {
   onChat: (m: ChatMsg) => void = () => {};
   onUserEvent: (userId: string, ev: string, data: any) => void = () => {};
   rich = process.env.DEV_RICH === '1';
+  /** Test accounts (TESTER_USERS=name1,name2) get their resources refilled on every request. */
+  testers = new Set((process.env.TESTER_USERS || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean));
 
   constructor(store: Store) { this.store = store; }
+
+  /** Fill a tester's storages to the brim and keep the other currencies topped up. */
+  private refillTester(id: string, s: PlayerState) {
+    if (!this.testers.size) return;
+    const name = String(this.store.players.get(id)?.username ?? s.name ?? '').toLowerCase();
+    if (!this.testers.has(name)) return;
+    for (const r of ['gold', 'plasma', 'dark'] as const) s.res[r] = Math.max(s.res[r], cap(s, r));
+    const floor = { gems: 9_999_999, alloy: 999_999, flux: 99_999, starshard: 99_999, credits: 99_999, frost: 99_999 } as const;
+    for (const k of Object.keys(floor) as (keyof typeof floor)[]) s.res[k] = Math.max(s.res[k] ?? 0, floor[k]);
+  }
 
   async init() {
     await this.store.init();
@@ -142,6 +154,7 @@ export class Game {
   state(id: string) {
     const s = this.states.get(id)!;
     tickState(s, Date.now());
+    this.refillTester(id, s);
     return s;
   }
   save(id: string) {
@@ -160,6 +173,7 @@ export class Game {
     let msg: string | void;
     try { msg = applyAction(s, a, Date.now()); }
     catch (e: any) { throw bad(e.message); }
+    this.refillTester(id, s);
     this.save(id);
     return { state: s, msg, serverNow: Date.now() };
   }
