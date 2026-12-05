@@ -3,7 +3,10 @@ import { io, Socket } from 'socket.io-client';
 import { applyAction, tickState } from '../../shared/economy.ts';
 import type { PlayerState, Action } from '../../shared/economy.ts';
 
-const BASE: string = (import.meta as any).env?.VITE_SERVER_URL || '';
+// GitHub Pages only hosts the client, so there the game talks to the hosted server.
+const HOSTED_SERVER = 'https://mech-siege.onrender.com';
+const BASE: string = (import.meta as any).env?.VITE_SERVER_URL
+  || (typeof location !== 'undefined' && location.hostname.endsWith('.github.io') ? HOSTED_SERVER : '');
 
 export class ApiError extends Error { status: number; constructor(s: number, m: string) { super(m); this.status = s; } }
 

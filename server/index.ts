@@ -14,7 +14,9 @@ import { Game, HttpError } from './game.ts';
 try { if (fs.existsSync('.env')) process.loadEnvFile('.env'); } catch { /* ignore */ }
 
 const PORT = Number(process.env.PORT || 3001);
-const ORIGINS = (process.env.CORS_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean);
+// The GitHub Pages copy of the game is always allowed; CORS_ORIGINS can add more sites.
+const PAGES_ORIGIN = 'https://janarmel23-gif.github.io';
+const ORIGINS = [...new Set([PAGES_ORIGIN, ...(process.env.CORS_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean)])];
 
 const store = makeStore();
 const game = new Game(store);
